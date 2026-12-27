@@ -1,0 +1,725 @@
+// Copyright (c) 2026 qDraw contributors. GPL-3.0-or-later.
+// Item model: every drawy item form plus properties, transforms, bounds and hit tests.
+namespace qdraw
+
+@derive(Copy, std.Eq, std.Json)
+pub enum ItemKind {
+    Freeform,
+    Rectangle,
+    Ellipse,
+    Line,
+    Arrow,
+    Text,
+    Group,
+    Diamond,
+    Image,
+    Custom,
+    Triangle,
+    Xbox,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum StrokeStyle {
+    Solid,
+    DashLine,
+    DotLine,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum BgStyle {
+    Solid,
+    Diagonal,
+    CrossDiagonal,
+    None,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum TextAlign {
+    Left,
+    Right,
+    Center,
+    Justify,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum CornerType {
+    Rounded,
+    Pointed,
+}
+
+pub const FONT_BOLD: u8 = 1
+pub const FONT_ITALIC: u8 = 2
+pub const FONT_UNDERLINE: u8 = 4
+pub const FONT_STRIKEOUT: u8 = 8
+
+pub const MAX_OPACITY: u8 = 255
+pub const ERASED_OPACITY_DECREASE: u8 = 30
+pub const ERASER_BORDER_WIDTH: f64 = 2.0
+pub const SELECTION_HANDLE_SIZE: f64 = 10.0
+pub const CLEANUP_MARGIN: f64 = 10.0
+
+@derive(std.Json)
+pub struct Props {
+    stroke_color: Color = Color { r: 0, g: 0, b: 0, a: 255 },
+    stroke_width: f64 = 1.0,
+    stroke_style: StrokeStyle = .Solid,
+    background_color: Color = Color { r: 0, g: 0, b: 0, a: 0 },
+    background_style: BgStyle = .None,
+    opacity: u8 = 255,
+    start_arrow: ArrowKind = .None,
+    end_arrow: ArrowKind = .None,
+    font_family: str = "Inter",
+    font_size: f64 = 14.0,
+    font_style: u8 = 0,
+    text_alignment: TextAlign = .Left,
+    list_style: u8 = 0,
+    corner_type: CornerType = .Pointed,
+    eraser_size: u8 = 20,
+}
+
+@derive(Copy, std.Eq)
+pub struct Handle {
+    x: i8 = 0,
+    y: i8 = 0,
+}
+
+pub struct Item {
+    id: str = "",
+    kind: ItemKind = .Freeform,
+    props: Props = Props {},
+    transform: Mat = Mat {},
+    locked: bool = false,
+    // Line / arrow / polygon endpoints (local coordinates)
+    start: Point = Point {},
+    end: Point = Point {},
+    // freeform stroke
+    points: Vec<Point> = [],
+    pressures: Vec<f64> = [],
+    simulate_pressure: bool = false,
+    path: Path = Path {},
+    // text
+    text: str = "",
+    html: str = "",
+    wrap_width: f64 = 0.0,
+    // image (base64 PNG data)
+    image_data: str = "",
+    // group children
+    children: Vec<Item> = [],
+    // custom plugin shapes
+    custom_name: str = "",
+}
+
+pub fn item_kind_to_str(k: ItemKind) -> str {
+    match k {
+        .Freeform => "FREEFORM",
+        .Rectangle => "RECTANGLE",
+        .Ellipse => "ELLIPSE",
+        .Line => "LINE",
+        .Arrow => "ARROW",
+        .Text => "TEXT",
+        .Group => "GROUP",
+        .Diamond => "DIAMOND",
+        .Image => "IMAGE",
+        .Custom => "CUSTOM",
+        .Triangle => "TRIANGLE",
+        .Xbox => "XBOX",
+    }
+}
+
+pub fn item_kind_from_str(s: str) -> ItemKind {
+    if s == "FREEFORM" { .Freeform }
+    else if s == "RECTANGLE" { .Rectangle }
+    else if s == "ELLIPSE" { .Ellipse }
+    else if s == "LINE" { .Line }
+    else if s == "ARROW" { .Arrow }
+    else if s == "TEXT" { .Text }
+    else if s == "GROUP" { .Group }
+    else if s == "DIAMOND" { .Diamond }
+    else if s == "IMAGE" { .Image }
+    else if s == "CUSTOM" { .Custom }
+    else if s == "TRIANGLE" { .Triangle }
+    else if s == "XBOX" { .Xbox }
+    else { .Custom }
+}
+
+pub fn stroke_style_to_str(s: StrokeStyle) -> str {
+    match s { .Solid => "Solid", .DashLine => "DashLine", .DotLine => "DotLine" }
+}
+
+pub fn stroke_style_from_str(s: str) -> StrokeStyle {
+    if s == "DashLine" { .DashLine } else if s == "DotLine" { .DotLine } else { .Solid }
+}
+
+pub fn bg_style_to_str(s: BgStyle) -> str {
+    match s { .Solid => "Solid", .Diagonal => "Diagonal", .CrossDiagonal => "CrossDiagonal", .None => "None" }
+}
+
+pub fn bg_style_from_str(s: str) -> BgStyle {
+    if s == "Solid" { .Solid } else if s == "Diagonal" { .Diagonal } else if s == "CrossDiagonal" { .CrossDiagonal } else { .None }
+}
+
+pub fn text_align_to_str(a: TextAlign) -> str {
+    match a { .Left => "AlignLeft", .Right => "AlignRight", .Center => "AlignCenter", .Justify => "AlignJustify" }
+}
+
+pub fn text_align_from_str(s: str) -> TextAlign {
+    if s == "AlignRight" { .Right } else if s == "AlignCenter" { .Center } else if s == "AlignJustify" { .Justify } else { .Left }
+}
+
+pub fn corner_to_str(c: CornerType) -> str {
+    match c { .Rounded => "Rounded", .Pointed => "Pointed" }
+}
+
+pub fn corner_from_str(s: str) -> CornerType { if s == "Rounded" { .Rounded } else { .Pointed } }
+
+// Constructors ------------------------------------------------------------
+
+pub fn default_props(kind: ItemKind) -> Props {
+    let p = Props {}
+    match kind {
+        .Freeform | .Line => { p.end_arrow = .None }
+        .Arrow => { p.end_arrow = .Open }
+        .Text => {}
+        .Image => {}
+        _ => {}
+    }
+    p
+}
+
+pub fn new_item(kind: ItemKind) -> Item {
+    Item { kind: kind, props: default_props(kind) }
+}
+
+pub fn new_shape(kind: ItemKind, start: Point) -> Item {
+    Item { kind: kind, props: default_props(kind), start: start, end: start }
+}
+
+pub fn new_freeform(start: Point) -> Item {
+    let it = new_item(.Freeform)
+    it.start = start
+    it.points.push(start)
+    it.pressures.push(0.5)
+    it
+}
+
+pub fn new_line(kind: ItemKind, start: Point) -> Item { new_shape(kind, start) }
+
+pub fn new_text(at: Point, content: str) -> Item {
+    let it = new_item(.Text)
+    it.start = at
+    it.end = at
+    it.text = content.clone()
+    it.update_text_bounds()
+    it
+}
+
+pub fn new_image(rect: Rect, data: str) -> Item {
+    let it = new_item(.Image)
+    it.start = Point { x: rect.x, y: rect.y }
+    it.end = Point { x: rect.x + rect.w, y: rect.y + rect.h }
+    it.image_data = data.clone()
+    it
+}
+
+// Freeform stroke handling ------------------------------------------------
+
+pub fn Item.add_point(mut it: Item, p: Point, pressure: f64) {
+    if it.points.len() > 0 && dist(it.points[it.points.len() - 1], p) < 0.01 {
+        // last pressure update keeps pressure data fresh
+        let n = it.pressures.len()
+        if n > 0 { it.pressures[n - 1] = pressure }
+        return
+    }
+    it.points.push(p)
+    it.pressures.push(pressure)
+}
+
+pub fn Item.finalize_stroke(mut it: Item) {
+    if it.points.len() == 0 {
+        return
+    }
+    let thickness = it.props.stroke_width
+    let s = get_stroke(it.points, it.pressures, it.simulate_pressure, thickness)
+    it.path = s.path
+    it.update_bbox()
+}
+
+pub fn Item.is_solid(it: Item) -> bool {
+    match it.props.stroke_style { .Solid => true, _ => false }
+}
+
+// Bounds -----------------------------------------------------------------
+
+pub fn Item.local_bounds(it: Item) -> Rect {
+    match it.kind {
+        .Freeform => {
+            let b = it.path.bounds()
+            let pad = it.props.stroke_width / 2.0
+            b.adjust(pad, pad)
+        }
+        .Line => {
+            let b = Rect.from_points(it.start, it.end)
+            b.adjust(it.props.stroke_width, it.props.stroke_width)
+        }
+        .Arrow => {
+            let b = arrow_item_bounds(it)
+            b.adjust(10.0, 10.0)
+        }
+        .Rectangle | .Ellipse | .Diamond => {
+            let b = Rect.from_points(it.start, it.end)
+            b.adjust(it.props.stroke_width, it.props.stroke_width)
+        }
+        .Triangle | .Xbox => {
+            let b = Rect.from_points(it.start, it.end)
+            b.adjust(it.props.stroke_width, it.props.stroke_width)
+        }
+        .Text => Rect.from_points(it.start, it.end),
+        .Image => Rect.from_points(it.start, it.end),
+        .Group => {
+            let any = false
+            let b = Rect {}
+            for c in it.children {
+                let cb = c.world_bounds()
+                if any {
+                    b = b.united(cb)
+                } else {
+                    b = cb
+                    any = true
+                }
+            }
+            if any { b } else { Rect {} }
+        }
+        .Custom => {
+            let b = Rect.from_points(it.start, it.end)
+            b.adjust(it.props.stroke_width, it.props.stroke_width)
+        }
+    }
+}
+
+fn arrow_item_bounds(it: Item) -> Rect {
+    let ls = arrow_line_start(it.start, it.end)
+    let le = arrow_line_end(it.start, it.end)
+    let path = Path.new()
+    path.append(ArrowKind.path(it.props.start_arrow, it.start, ls))
+    path.append(ArrowKind.path(it.props.end_arrow, it.end, le))
+    path.move_to(ls)
+    path.line_to(le)
+    path.bounds()
+}
+
+pub fn Item.update_bbox(mut it: Item) {
+    if it.kind == .Text {
+        it.update_text_bounds()
+    }
+}
+
+// Text bounds are estimated from glyph metrics (0.55*font_size average advance).
+pub fn Item.update_text_bounds(mut it: Item) {
+    let lines = it.text.lines()
+    let max_len: u64 = 1
+    for l in lines {
+        if l.len() > max_len {
+            max_len = l.len()
+        }
+    }
+    let nlines: u64 = if lines.len() > 0 { lines.len() } else { 1 }
+    let advance = it.props.font_size * 0.55
+    let w = max_len.to_f64() * advance
+    let h = nlines.to_f64() * it.props.font_size * 1.25
+    let eff_w = if it.wrap_width > 0.0 { it.wrap_width } else { w }
+    it.end = Point { x: it.start.x + eff_w, y: it.start.y + h }
+}
+
+pub fn Item.world_bounds(it: Item) -> Rect {
+    it.transform.map_rect(it.local_bounds())
+}
+
+pub fn Item.display_bounds(it: Item) -> Rect { it.world_bounds() }
+
+pub fn Item.is_filled(it: Item) -> bool {
+    it.props.background_color.a != 0 && it.props.background_style != .None
+}
+
+// Transform operations ----------------------------------------------------
+
+pub fn Item.translate(mut it: Item, amount: Point) {
+    it.transform = it.transform.mul(Mat.translated(amount.x, amount.y))
+}
+
+pub fn Item.translate_local(mut it: Item, amount: Point) {
+    if it.kind == .Group {
+        for c in mut it.children {
+            c.translate(amount)
+        }
+        return
+    }
+    it.start = Point { x: it.start.x + amount.x, y: it.start.y + amount.y }
+    it.end = Point { x: it.end.x + amount.x, y: it.end.y + amount.y }
+    for p in mut it.points {
+        p.x += amount.x
+        p.y += amount.y
+    }
+    if it.kind == .Freeform {
+        it.finalize_stroke()
+    }
+}
+
+pub fn Item.rotate(mut it: Item, angle_deg: f64, pivot: Point) {
+    let t = Mat.translated(pivot.x, pivot.y)
+        .mul(Mat.rotated(angle_deg))
+        .mul(Mat.translated(-pivot.x, -pivot.y))
+    it.transform = it.transform.mul(t)
+}
+
+pub fn Item.resize(mut it: Item, op: Mat) {
+    it.transform = it.transform.mul(op)
+}
+
+pub fn Item.set_transform(mut it: Item, t: Mat) {
+    it.transform = t
+}
+
+// Commit transforms into geometry, matching drawy's commitTransformation per type.
+pub fn Item.commit_transformation(mut it: Item) {
+    match it.kind {
+        .Freeform => {
+            let (sx, sy) = it.transform.extract_scale()
+            let f = Mat.scaled(sx, sy)
+            for p in mut it.points {
+                let q = f.map(p)
+                p.x = q.x
+                p.y = q.y
+            }
+            it.transform = Mat {}
+            it.finalize_stroke()
+        }
+        .Line | .Arrow => {
+            let (sx, sy) = it.transform.extract_scale()
+            let f = Mat.scaled(sx, sy)
+            it.start = f.map(it.start)
+            it.end = f.map(it.end)
+            it.transform = Mat {}
+        }
+        .Rectangle | .Ellipse | .Diamond | .Triangle | .Xbox | .Custom => {
+            let (sx, sy) = it.transform.extract_scale()
+            let f = Mat.scaled(sx, sy)
+            it.start = f.map(it.start)
+            it.end = f.map(it.end)
+            it.transform = Mat {}
+        }
+        .Text => {
+            let (sx, sy) = it.transform.extract_scale()
+            it.props.font_size = it.props.font_size * sy
+            let (_, _) = (sx, sy)
+            it.transform = Mat {}
+            it.update_text_bounds()
+        }
+        .Image => {
+            let (sx, sy) = it.transform.extract_scale()
+            let f = Mat.scaled(sx, sy)
+            it.start = f.map(it.start)
+            it.end = f.map(it.end)
+            it.transform = Mat {}
+        }
+        .Group => {
+            let (sx, sy) = it.transform.extract_scale()
+            let f = Mat.scaled(sx, sy)
+            for c in mut it.children {
+                c.transform = c.transform.mul(f)
+                c.commit_transformation()
+            }
+            it.transform = Mat {}
+        }
+    }
+}
+
+// Hit testing -------------------------------------------------------------
+
+fn shape_polygon(it: Item) -> Vec<Point> {
+    let s = it.start
+    let e = it.end
+    let r = Rect.from_points(s, e)
+    let pts: Vec<Point> = []
+    match it.kind {
+        .Rectangle | .Xbox | .Custom => {
+            pts.push(Point { x: r.x, y: r.y })
+            pts.push(Point { x: r.x + r.w, y: r.y })
+            pts.push(Point { x: r.x + r.w, y: r.y + r.h })
+            pts.push(Point { x: r.x, y: r.y + r.h })
+        }
+        .Diamond => {
+            pts.push(Point { x: r.x + r.w / 2.0, y: r.y })
+            pts.push(Point { x: r.x + r.w, y: r.y + r.h / 2.0 })
+            pts.push(Point { x: r.x + r.w / 2.0, y: r.y + r.h })
+            pts.push(Point { x: r.x, y: r.y + r.h / 2.0 })
+        }
+        .Triangle => {
+            pts.push(Point { x: r.x + r.w / 2.0, y: r.y })
+            pts.push(Point { x: r.x + r.w, y: r.y + r.h })
+            pts.push(Point { x: r.x, y: r.y + r.h })
+        }
+        .Ellipse => {
+            let cx = r.x + r.w / 2.0
+            let cy = r.y + r.h / 2.0
+            let rx = r.w / 2.0
+            let ry = r.h / 2.0
+            let steps: u64 = 24
+            let i: u64 = 0
+            while i < steps {
+                let a = (i.to_f64() / steps.to_f64()) * 2.0 * 3.141592653589793
+                pts.push(Point { x: cx + rx * a.cos(), y: cy + ry * a.sin() })
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    pts
+}
+
+pub fn point_in_polygon(pts: [Point], p: Point) -> bool {
+    let n = pts.len()
+    if n < 3 {
+        return false
+    }
+    let inside = false
+    let j = n - 1
+    let i: u64 = 0
+    while i < n {
+        let pi = pts[i]
+        let pj = pts[j]
+        if ((pi.y > p.y) != (pj.y > p.y)) && (p.x < (pj.x - pi.x) * (p.y - pi.y) / (pj.y - pi.y) + pi.x) {
+            inside = !inside
+        }
+        j = i
+        i += 1
+    }
+    inside
+}
+
+fn orientation_of(p: Point, q: Point, r: Point) -> i32 {
+    let v = (q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)
+    if v.abs() < 1e-9 { 0 } else if v < 0.0 { -1 } else { 1 }
+}
+
+fn segments_intersect(a: Point, b: Point, c: Point, d: Point) -> bool {
+    orientation_of(a, b, c) != orientation_of(a, b, d) && orientation_of(c, d, a) != orientation_of(c, d, b)
+}
+
+fn segment_rect_intersect(a: Point, b: Point, r: Rect) -> bool {
+    let tl = Point { x: r.x, y: r.y }
+    let tr = Point { x: r.x + r.w, y: r.y }
+    let br = Point { x: r.x + r.w, y: r.y + r.h }
+    let bl = Point { x: r.x, y: r.y + r.h }
+    segments_intersect(a, b, tl, tr) || segments_intersect(a, b, tr, br)
+        || segments_intersect(a, b, br, bl) || segments_intersect(a, b, bl, tl)
+        || r.contains(a) || r.contains(b)
+}
+
+fn polyline_intersects(pts: [Point], r: Rect) -> bool {
+    let n = pts.len()
+    if n == 0 {
+        return false
+    }
+    if n == 1 {
+        return r.contains(pts[0])
+    }
+    let i: u64 = 0
+    while i + 1 < n {
+        if segment_rect_intersect(pts[i], pts[i + 1], r) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn Item.intersects_rect(it: Item, world_rect: Rect) -> bool {
+    match it.kind {
+        .Group => {
+            let local = it.transform.inverse().map_rect(world_rect)
+            for c in it.children {
+                if c.intersects_rect(local) {
+                    return true
+                }
+            }
+            false
+        }
+        .Freeform => {
+            if !it.world_bounds().intersects(world_rect) {
+                return false
+            }
+            if it.points.len() == 1 {
+                let p = it.transform.map(it.points[0])
+                return world_rect.contains(p)
+            }
+            let local = it.transform.inverse().map_rect(world_rect)
+            polyline_intersects(it.points, local)
+        }
+        .Line | .Arrow => {
+            let local = it.transform.inverse().map_rect(world_rect)
+            segment_rect_intersect(it.start, it.end, local)
+        }
+        .Text | .Image => {
+            let local = it.transform.inverse().map_rect(world_rect)
+            if it.is_filled() {
+                // text/images are clickable across their whole box
+                Rect.from_points(it.start, it.end).intersects(local)
+            } else {
+                Rect.from_points(it.start, it.end).intersects(local)
+            }
+        }
+        _ => {
+            if !it.world_bounds().intersects(world_rect) {
+                return false
+            }
+            let local = it.transform.inverse().map_rect(world_rect)
+            let poly = shape_polygon(it)
+            if it.is_filled() {
+                return polygon_intersects_rect(poly, local) || point_in_polygon(poly, Point { x: local.x + local.w / 2.0, y: local.y + local.h / 2.0 })
+            }
+            polyline_intersects(closed_poly(poly), local)
+        }
+    }
+}
+
+fn closed_poly(pts: [Point]) -> Vec<Point> {
+    let out: Vec<Point> = []
+    for p in pts {
+        out.push(p)
+    }
+    if pts.len() > 0 {
+        out.push(pts[0])
+    }
+    out
+}
+
+fn polygon_intersects_rect(pts: [Point], r: Rect) -> bool {
+    if polyline_intersects(closed_poly(pts), r) {
+        return true
+    }
+    point_in_polygon(pts, Point { x: r.x, y: r.y }) || point_in_polygon(pts, Point { x: r.x + r.w, y: r.y })
+        || point_in_polygon(pts, Point { x: r.x, y: r.y + r.h })
+        || point_in_polygon(pts, Point { x: r.x + r.w, y: r.y + r.h })
+}
+
+pub fn Item.contains_point(it: Item, p: Point) -> bool {
+    let local = it.transform.inverse().map(p)
+    match it.kind {
+        .Group => {
+            for c in it.children {
+                if c.contains_point(local) {
+                    return true
+                }
+            }
+            false
+        }
+        .Freeform => {
+            let r = Rect { x: local.x - 1.0, y: local.y - 1.0, w: 2.0, h: 2.0 }
+            it.intersects_rect(it.transform.map_rect(r))
+        }
+        .Line | .Arrow => {
+            // tolerant distance test to the segment
+            let ab = Point { x: it.end.x - it.start.x, y: it.end.y - it.start.y }
+            let ap = Point { x: local.x - it.start.x, y: local.y - it.start.y }
+            let len2 = ab.x * ab.x + ab.y * ab.y
+            let t = if len2 > 0.0 { fmin(fmax((ap.x * ab.x + ap.y * ab.y) / len2, 0.0), 1.0) } else { 0.0 }
+            let proj = Point { x: it.start.x + ab.x * t, y: it.start.y + ab.y * t }
+            dist(local, proj) <= fmax(4.0, it.props.stroke_width)
+        }
+        _ => {
+            let r = Rect.from_points(it.start, it.end)
+            r.contains(local)
+        }
+    }
+}
+
+// Erasing (drawy reduces item opacity in steps) ---------------------------
+
+pub fn Item.erase_hit(mut it: Item) -> bool {
+    // returns true when the item has fully faded away
+    let op = it.props.opacity
+    if op <= ERASED_OPACITY_DECREASE {
+        it.props.opacity = 0
+        return true
+    }
+    it.props.opacity = op - ERASED_OPACITY_DECREASE
+    false
+}
+
+// Grouping ----------------------------------------------------------------
+
+pub fn group_items(move items: Vec<Item>, id: str) -> Vec<Item> {
+    // returns [group] holding the given items
+    let out: Vec<Item> = []
+    let g = new_item(.Group)
+    g.id = id.clone()
+    g.children = move items
+    out.push(move g)
+    out
+}
+
+pub fn Item.ungroup(move it: Item) -> Vec<Item> {
+    if it.kind != .Group {
+        return [move it]
+    }
+    let transform = it.transform
+    let children = move it.children
+    for child in mut children {
+        child.transform = child.transform.mul(transform)
+    }
+    children
+}
+
+// Property propagation for groups ----------------------------------------
+
+pub fn Item.set_stroke_color(mut it: Item, c: Color) {
+    it.props.stroke_color = c
+    for ch in mut it.children { ch.set_stroke_color(c) }
+}
+
+pub fn Item.set_stroke_width(mut it: Item, w: f64) {
+    it.props.stroke_width = w
+    for ch in mut it.children { ch.set_stroke_width(w) }
+    if it.kind == .Freeform { it.finalize_stroke() }
+}
+
+pub fn Item.set_opacity(mut it: Item, o: u8) {
+    it.props.opacity = o
+    for ch in mut it.children { ch.set_opacity(o) }
+}
+
+pub fn Item.set_background_color(mut it: Item, c: Color) {
+    it.props.background_color = c
+    for ch in mut it.children { ch.set_background_color(c) }
+}
+
+pub fn Item.set_background_style(mut it: Item, s: BgStyle) {
+    it.props.background_style = s
+    for ch in mut it.children { ch.set_background_style(s) }
+}
+
+pub fn Item.set_stroke_style(mut it: Item, s: StrokeStyle) {
+    it.props.stroke_style = s
+    for ch in mut it.children { ch.set_stroke_style(s) }
+}
+
+pub fn Item.set_font_size(mut it: Item, s: f64) {
+    it.props.font_size = s
+    for ch in mut it.children { ch.set_font_size(s) }
+    it.update_text_bounds()
+}
+
+pub fn Item.set_font_family(mut it: Item, f: str) {
+    it.props.font_family = f.clone()
+    for ch in mut it.children { ch.set_font_family(f) }
+}
+
+pub fn Item.set_start_arrow(mut it: Item, k: ArrowKind) {
+    it.props.start_arrow = k
+    for ch in mut it.children { ch.set_start_arrow(k) }
+}
+
+pub fn Item.set_end_arrow(mut it: Item, k: ArrowKind) {
+    it.props.end_arrow = k
+    for ch in mut it.children { ch.set_end_arrow(k) }
+}

@@ -1,0 +1,193 @@
+namespace qdraw
+
+
+pub const WINDOW_BORDERLESS: u64 = 0x10
+pub const WINDOW_RESIZABLE: u64 = 0x20
+pub const WINDOW_MAXIMIZED: u64 = 0x80
+pub const WINDOW_TRANSPARENT: u64 = 0x40000000
+pub const WINDOW_CONTROLS_WIDTH: i32 = 120
+
+@repr(C)
+@derive(Copy)
+pub struct NativePoint {
+    x: i32,
+    y: i32,
+}
+
+@repr(C)
+pub struct NativeEvent {
+    words: [u64; 16] = [0; 16],
+}
+
+@repr(C)
+@derive(Copy)
+pub struct CairoMatrix {
+    xx: f64,
+    yx: f64,
+    xy: f64,
+    yy: f64,
+    x0: f64,
+    y0: f64,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TextExtents {
+    x_bearing: f64 = 0.0,
+    y_bearing: f64 = 0.0,
+    width: f64 = 0.0,
+    height: f64 = 0.0,
+    x_advance: f64 = 0.0,
+    y_advance: f64 = 0.0,
+}
+
+pub extern service Desktop {
+    fn set_hint(name: std.ffi.CStr, value: std.ffi.CStr, priority: i32) -> bool = "SDL_SetHintWithPriority"
+    fn init(flags: u32) -> bool = "SDL_Init"
+    fn video_driver() -> Option<std.ffi.CStr> = "SDL_GetCurrentVideoDriver"
+    fn quit() = "SDL_Quit"
+    fn window(title: std.ffi.CStr, w: i32, h: i32, flags: u64) -> Option<std.ffi.MutPtr<u8>> = "SDL_CreateWindow"
+    fn close(win: std.ffi.MutPtr<u8>) = "SDL_DestroyWindow"
+    fn min_size(win: std.ffi.MutPtr<u8>, w: i32, h: i32) -> bool = "SDL_SetWindowMinimumSize"
+    fn size(win: std.ffi.MutPtr<u8>, mut w: i32, mut h: i32) -> bool = "SDL_GetWindowSize"
+    fn flags(win: std.ffi.MutPtr<u8>) -> u64 = "SDL_GetWindowFlags"
+    fn minimize(win: std.ffi.MutPtr<u8>) -> bool = "SDL_MinimizeWindow"
+    fn maximize(win: std.ffi.MutPtr<u8>) -> bool = "SDL_MaximizeWindow"
+    fn restore(win: std.ffi.MutPtr<u8>) -> bool = "SDL_RestoreWindow"
+    fn set_hit_test(win: std.ffi.MutPtr<u8>,
+        callback: std.ffi.CFn<fn(std.ffi.MutPtr<u8>, NativePoint, Option<std.ffi.MutPtr<u8>>) -> i32>,
+        data: Option<std.ffi.MutPtr<u8>>) -> bool = "SDL_SetWindowHitTest"
+    @c_symbol("qdraw_window_hit_test")
+    fn hit_test_callback() -> std.ffi.CFn<fn(std.ffi.MutPtr<u8>, NativePoint, Option<std.ffi.MutPtr<u8>>) -> i32>
+    fn renderer(win: std.ffi.MutPtr<u8>, name: Option<std.ffi.CStr>) -> Option<std.ffi.MutPtr<u8>> = "SDL_CreateRenderer"
+    fn close_renderer(renderer: std.ffi.MutPtr<u8>) = "SDL_DestroyRenderer"
+    fn texture(renderer: std.ffi.MutPtr<u8>, format: u32, access: i32, w: i32, h: i32) -> Option<std.ffi.MutPtr<u8>> = "SDL_CreateTexture"
+    fn close_texture(tex: std.ffi.MutPtr<u8>) = "SDL_DestroyTexture"
+    fn texture_blend(tex: std.ffi.MutPtr<u8>, mode: u32) -> bool = "SDL_SetTextureBlendMode"
+    fn copy_pixels(tex: std.ffi.MutPtr<u8>, rect: Option<std.ffi.Ptr<u8>>, data: std.ffi.MutPtr<u8>, pitch: i32) -> bool = "SDL_UpdateTexture"
+    fn draw_texture(renderer: std.ffi.MutPtr<u8>, tex: std.ffi.MutPtr<u8>, source: Option<std.ffi.Ptr<u8>>, dest: Option<std.ffi.Ptr<u8>>) -> bool = "SDL_RenderTexture"
+    fn present(renderer: std.ffi.MutPtr<u8>) -> bool = "SDL_RenderPresent"
+    fn wait_timeout(mut ev: NativeEvent, timeout_ms: i32) -> bool = "SDL_WaitEventTimeout"
+    fn allocate(size: u64) -> Option<std.ffi.MutPtr<u8>> = "SDL_malloc"
+    fn properties() -> u32 = "SDL_CreateProperties"
+    fn destroy_properties(properties: u32) = "SDL_DestroyProperties"
+    fn set_property_text(properties: u32, key: std.ffi.CStr, value: std.ffi.Ptr<u8>) -> bool = "SDL_SetStringProperty"
+    fn set_property_number(properties: u32, key: std.ffi.CStr, value: i64) -> bool = "SDL_SetNumberProperty"
+    fn property_text(properties: u32, key: std.ffi.CStr, fallback: Option<std.ffi.CStr>) -> Option<std.ffi.CStr> = "SDL_GetStringProperty"
+    fn property_number(properties: u32, key: std.ffi.CStr, fallback: i64) -> i64 = "SDL_GetNumberProperty"
+    @c_symbol("qdraw_file_choice")
+    fn file_choice_callback() -> std.ffi.CFn<fn(std.ffi.MutPtr<u8>, Option<std.ffi.Ptr<std.ffi.Ptr<u8>>>, i32) -> ()>
+    fn pick_open(callback: std.ffi.CFn<fn(std.ffi.MutPtr<u8>, Option<std.ffi.Ptr<std.ffi.Ptr<u8>>>, i32) -> ()>,
+        context: std.ffi.MutPtr<u8>, win: std.ffi.MutPtr<u8>, filters: std.ffi.Ptr<NativeFileFilter>,
+        count: i32, location: Option<std.ffi.CStr>, multiple: bool) = "SDL_ShowOpenFileDialog"
+    fn pick_save(callback: std.ffi.CFn<fn(std.ffi.MutPtr<u8>, Option<std.ffi.Ptr<std.ffi.Ptr<u8>>>, i32) -> ()>,
+        context: std.ffi.MutPtr<u8>, win: std.ffi.MutPtr<u8>, filters: std.ffi.Ptr<NativeFileFilter>,
+        count: i32, location: Option<std.ffi.CStr>) = "SDL_ShowSaveFileDialog"
+    fn wait(mut ev: NativeEvent) -> bool = "SDL_WaitEvent"
+    fn poll(mut ev: NativeEvent) -> bool = "SDL_PollEvent"
+    fn modifiers() -> u16 = "SDL_GetModState"
+    fn text_start(win: std.ffi.MutPtr<u8>) -> bool = "SDL_StartTextInput"
+    fn text_stop(win: std.ffi.MutPtr<u8>) -> bool = "SDL_StopTextInput"
+    fn clipboard_get() -> Option<std.ffi.MutPtr<u8>> = "SDL_GetClipboardText"
+    fn clipboard_set(text: std.ffi.CStr) -> bool = "SDL_SetClipboardText"
+    fn free(ptr: std.ffi.MutPtr<u8>) = "SDL_free"
+    fn error() -> std.ffi.CStr = "SDL_GetError"
+}
+
+// SDL_HitTestResult distinguishes the header from the eight window resize edges.
+@c_fn("qdraw_window_hit_test")
+pub fn window_hit_test(win: std.ffi.MutPtr<u8>, at: NativePoint, _data: Option<std.ffi.MutPtr<u8>>) -> i32 needs { Desktop } {
+    let width: i32 = 0
+    let height: i32 = 0
+    if !Desktop.size(win, mut width, mut height) { return 0 }
+    let edge: i32 = 6
+    if Desktop.flags(win) & WINDOW_MAXIMIZED == 0 {
+        let left = at.x < edge
+        let right = at.x >= width - edge
+        if at.y < edge { return if left { 2 } else if right { 4 } else { 3 } }
+        if at.y >= height - edge { return if left { 8 } else if right { 6 } else { 7 } }
+        if left { return 9 }
+        if right { return 5 }
+    }
+    if at.y < HEADER.to_i32() && (at.x < 116 || (at.x >= 642 && at.x < width - WINDOW_CONTROLS_WIDTH)) {
+        return 1
+    }
+    0
+}
+
+pub extern service Cairo {
+    fn surface(format: i32, w: i32, h: i32) -> std.ffi.MutPtr<u8> = "cairo_image_surface_create"
+    fn destroy_surface(s: std.ffi.MutPtr<u8>) = "cairo_surface_destroy"
+    fn surface_status(s: std.ffi.MutPtr<u8>) -> i32 = "cairo_surface_status"
+    fn flush(s: std.ffi.MutPtr<u8>) = "cairo_surface_flush"
+    fn dirty(s: std.ffi.MutPtr<u8>) = "cairo_surface_mark_dirty"
+    fn data(s: std.ffi.MutPtr<u8>) -> Option<std.ffi.MutPtr<u8>> = "cairo_image_surface_get_data"
+    fn stride(s: std.ffi.MutPtr<u8>) -> i32 = "cairo_image_surface_get_stride"
+    fn png(s: std.ffi.MutPtr<u8>, path: std.ffi.CStr) -> i32 = "cairo_surface_write_to_png"
+    fn svg(path: std.ffi.CStr, w: f64, h: f64) -> std.ffi.MutPtr<u8> = "cairo_svg_surface_create"
+    fn finish(s: std.ffi.MutPtr<u8>) = "cairo_surface_finish"
+    fn image_width(s: std.ffi.MutPtr<u8>) -> i32 = "cairo_image_surface_get_width"
+    fn image_height(s: std.ffi.MutPtr<u8>) -> i32 = "cairo_image_surface_get_height"
+    fn context(s: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> = "cairo_create"
+    fn destroy(c: std.ffi.MutPtr<u8>) = "cairo_destroy"
+    fn save(c: std.ffi.MutPtr<u8>) = "cairo_save"
+    fn restore(c: std.ffi.MutPtr<u8>) = "cairo_restore"
+    fn translate(c: std.ffi.MutPtr<u8>, x: f64, y: f64) = "cairo_translate"
+    fn scale(c: std.ffi.MutPtr<u8>, x: f64, y: f64) = "cairo_scale"
+    fn transform(c: std.ffi.MutPtr<u8>, matrix: CairoMatrix) = "cairo_transform"
+    fn color(c: std.ffi.MutPtr<u8>, r: f64, g: f64, b: f64, a: f64) = "cairo_set_source_rgba"
+    fn source(c: std.ffi.MutPtr<u8>, s: std.ffi.MutPtr<u8>, x: f64, y: f64) = "cairo_set_source_surface"
+    fn paint(c: std.ffi.MutPtr<u8>) = "cairo_paint"
+    fn operator(c: std.ffi.MutPtr<u8>, op: i32) = "cairo_set_operator"
+    fn paint_alpha(c: std.ffi.MutPtr<u8>, alpha: f64) = "cairo_paint_with_alpha"
+    fn rectangle(c: std.ffi.MutPtr<u8>, x: f64, y: f64, w: f64, h: f64) = "cairo_rectangle"
+    fn move_to(c: std.ffi.MutPtr<u8>, x: f64, y: f64) = "cairo_move_to"
+    fn line_to(c: std.ffi.MutPtr<u8>, x: f64, y: f64) = "cairo_line_to"
+    fn curve(c: std.ffi.MutPtr<u8>, x: f64, y: f64, bx: f64, by: f64, ex: f64, ey: f64) = "cairo_curve_to"
+    fn arc(c: std.ffi.MutPtr<u8>, x: f64, y: f64, r: f64, start: f64, end: f64) = "cairo_arc"
+    fn close_path(c: std.ffi.MutPtr<u8>) = "cairo_close_path"
+    fn path(c: std.ffi.MutPtr<u8>) = "cairo_new_path"
+    fn clip(c: std.ffi.MutPtr<u8>) = "cairo_clip"
+    fn clip_preserve(c: std.ffi.MutPtr<u8>) = "cairo_clip_preserve"
+    fn fill(c: std.ffi.MutPtr<u8>) = "cairo_fill"
+    fn fill_preserve(c: std.ffi.MutPtr<u8>) = "cairo_fill_preserve"
+    fn stroke(c: std.ffi.MutPtr<u8>) = "cairo_stroke"
+    fn width(c: std.ffi.MutPtr<u8>, width: f64) = "cairo_set_line_width"
+    fn cap(c: std.ffi.MutPtr<u8>, cap: i32) = "cairo_set_line_cap"
+    fn join(c: std.ffi.MutPtr<u8>, join: i32) = "cairo_set_line_join"
+    fn dash(c: std.ffi.MutPtr<u8>, @ptr values: [f64], n: i32, offset: f64) = "cairo_set_dash"
+    fn font(c: std.ffi.MutPtr<u8>, family: std.ffi.CStr, slant: i32, weight: i32) = "cairo_select_font_face"
+    fn font_size(c: std.ffi.MutPtr<u8>, size: f64) = "cairo_set_font_size"
+    fn text(c: std.ffi.MutPtr<u8>, value: std.ffi.CStr) = "cairo_show_text"
+    fn measure(c: std.ffi.MutPtr<u8>, value: std.ffi.CStr, mut out: TextExtents) = "cairo_text_extents"
+}
+
+// SDL3's 128-byte SDL_Event union is eight-byte aligned on both 64-bit targets.
+pub fn NativeEvent.u32_at(ev: NativeEvent, offset: u64) -> u32 {
+    let n = ev.words[offset / 8] >> ((offset % 8) * 8)
+    (n & 0xffffffff).to_u32()
+}
+
+pub fn NativeEvent.f64_at(ev: NativeEvent, offset: u64) -> f64 {
+    std.f32.from_bits(ev.u32_at(offset)).to_f64()
+}
+
+pub fn NativeEvent.point_at(ev: NativeEvent, offset: u64) -> Point {
+    Point { x: ev.f64_at(offset), y: ev.f64_at(offset + 4) }
+}
+
+pub fn NativeEvent.text_at(ev: NativeEvent, offset: u64) -> str needs { std.Unsafe } {
+    let address = ev.words[offset / 8]
+    if address == 0 { return "" }
+    native_string(std.ffi.Ptr.from_raw<u8>(address))
+}
+
+pub fn native_string(ptr: std.ffi.Ptr<u8>) -> str needs { std.Unsafe } {
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..65536 {
+        let b = ptr.read_at(i)
+        if b == 0 { break }
+        bytes.push_byte(b)
+    }
+    bytes.to_str() ?? ""
+}

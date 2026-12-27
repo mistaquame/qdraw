@@ -1,0 +1,389 @@
+namespace qdraw
+
+priv const WORKSPACE: Color = Color { r: 12, g: 12, b: 14 }
+priv const CHROME: Color = Color { r: 16, g: 16, b: 18 }
+priv const PANEL: Color = Color { r: 22, g: 22, b: 25 }
+priv const BORDER: Color = Color { r: 47, g: 47, b: 52 }
+priv const HOVER: Color = Color { r: 37, g: 37, b: 42 }
+priv const DOT: Color = Color { r: 45, g: 45, b: 51 }
+priv const MUTED: Color = Color { r: 156, g: 156, b: 166 }
+priv const TEXT: Color = Color { r: 238, g: 238, b: 242 }
+priv const ACTIVE: Color = Color { r: 246, g: 246, b: 248 }
+priv const ACTIVE_TEXT: Color = Color { r: 22, g: 22, b: 25 }
+priv const SELECTION: Color = Color { r: 139, g: 173, b: 255 }
+
+@derive(Copy, std.Eq)
+pub enum Action {
+    None, Open, Save, Export, Image, Undo, Redo, Fit, Grid, Prev, Next, NewPage, Name,
+    Color, Narrower, Wider, Fill, Style, Group, Ungroup, Rotate, Front, Back, Accept, Cancel,
+}
+
+pub struct Control {
+    action: Action,
+    name: str,
+    rect: Rect,
+}
+
+pub struct ToolControl {
+    tool: Tool,
+    name: str,
+    key: str,
+}
+
+pub fn tools() -> Vec<ToolControl> {
+    [
+        ToolControl { tool: .Select, name: "Select", key: "V" },
+        ToolControl { tool: .Hand, name: "Hand", key: "H" },
+        ToolControl { tool: .Pen, name: "Pen", key: "P" },
+        ToolControl { tool: .Eraser, name: "Eraser", key: "E" },
+        ToolControl { tool: .Line, name: "Line", key: "L" },
+        ToolControl { tool: .Arrow, name: "Arrow", key: "A" },
+        ToolControl { tool: .Box, name: "Rectangle", key: "R" },
+        ToolControl { tool: .Oval, name: "Ellipse", key: "O" },
+        ToolControl { tool: .Diamond, name: "Diamond", key: "D" },
+        ToolControl { tool: .Triangle, name: "Triangle", key: "Y" },
+        ToolControl { tool: .Xbox, name: "Cross box", key: "X" },
+        ToolControl { tool: .Text, name: "Text", key: "T" },
+    ]
+}
+
+pub fn tool_row(i: u64) -> Rect {
+    Rect { x: TOOL_PANEL.x + 10.0, y: TOOL_PANEL.y + 12.0 + i.to_f64() * 29.0, w: TOOL_PANEL.w - 20.0, h: 26.0 }
+}
+
+pub fn palette() -> Vec<Color> {
+    [INK, Color.rgb(0, 111, 105), Color.rgb(36, 90, 163), Color.rgb(157, 50, 81),
+        Color.rgb(184, 71, 34), Color.rgb(156, 107, 18), Color.rgb(115, 64, 158), Color.rgb(103, 116, 121)]
+}
+
+pub fn swatch(i: u64) -> Rect {
+    Rect {
+        x: TOOL_PANEL.x + 14.0 + (i % 4).to_f64() * 30.0,
+        y: TOOL_PANEL.y + 393.0 + (i / 4).to_f64() * 25.0,
+        w: 22.0,
+        h: 18.0,
+    }
+}
+
+priv fn control(action: Action, name: str, x: f64, y: f64, w: f64, h: f64) -> Control {
+    Control { action, name: name.clone(), rect: Rect { x, y, w, h } }
+}
+
+// Each track owns both the appearance and the hit targets for its actions.
+pub fn header_controls() -> Vec<Vec<Control>> {
+    [
+        [
+            control(.Open, "Open", 130.0, 15.0, 60.0, 26.0),
+            control(.Save, "Save", 192.0, 15.0, 58.0, 26.0),
+            control(.Export, "Export", 252.0, 15.0, 65.0, 26.0),
+            control(.Image, "Image", 319.0, 15.0, 60.0, 26.0),
+        ],
+        [
+            control(.Undo, "Undo", 402.0, 15.0, 55.0, 26.0),
+            control(.Redo, "Redo", 459.0, 15.0, 55.0, 26.0),
+        ],
+        [
+            control(.Fit, "Fit", 535.0, 15.0, 44.0, 26.0),
+            control(.Grid, "Grid", 581.0, 15.0, 47.0, 26.0),
+        ],
+    ]
+}
+
+pub fn controls(s: Editor) -> Vec<Control> {
+    let left = TOOL_PANEL.x + 10.0
+    let top = TOOL_PANEL.y
+    let list: Vec<Control> = [
+        control(.Color, "Color…", left, top + 444.0, 120.0, 27.0),
+        control(.Narrower, "−", left, top + 477.0, 29.0, 26.0),
+        control(.Wider, "+", left + 91.0, top + 477.0, 29.0, 26.0),
+        control(.Fill, "Fill", left, top + 510.0, 47.0, 26.0),
+        control(.Style, stroke_style_to_str(s.style), left + 52.0, top + 510.0, 68.0, 26.0),
+    ]
+    let page = s.board.pages[s.board.active]
+    let by = s.height - 30.0
+    list.push(control(.Prev, "‹", s.width - 293.0, by, 28.0, 24.0))
+    list.push(control(.Name, short_text(page.name, 14), s.width - 261.0, by, 118.0, 24.0))
+    list.push(control(.Next, "›", s.width - 139.0, by, 28.0, 24.0))
+    list.push(control(.NewPage, "+ Page", s.width - 107.0, by, 70.0, 24.0))
+    if !s.selected.is_empty() {
+        let y = s.height - 73.0
+        list.push(control(.Group, "Group", CANVAS_ORIGIN.x + 14.0, y, 65.0, 28.0))
+        list.push(control(.Ungroup, "Ungroup", CANVAS_ORIGIN.x + 83.0, y, 79.0, 28.0))
+        list.push(control(.Rotate, "Rotate", CANVAS_ORIGIN.x + 166.0, y, 66.0, 28.0))
+        list.push(control(.Front, "To front", CANVAS_ORIGIN.x + 236.0, y, 73.0, 28.0))
+        list.push(control(.Back, "To back", CANVAS_ORIGIN.x + 313.0, y, 72.0, 28.0))
+    }
+    list
+}
+
+priv fn short_text(s: str, limit: u64) -> str {
+    if s.len() <= limit { return s.clone() }
+    let cut = s.floor_char_boundary(limit)
+    "${s[0..cut]}…"
+}
+
+pub fn Editor.dialog_rect(s: Editor) -> Rect {
+    Rect { x: (s.width - 510.0) / 2.0, y: (s.height - 184.0) / 2.0, w: 510.0, h: 184.0 }
+}
+
+pub fn Editor.dialog_buttons(s: Editor) -> Vec<Control> {
+    let r = s.dialog_rect()
+    let verb = match s.prompt {
+        .Image => "Insert",
+        .ConfirmOpen | .ConfirmQuit => "Discard",
+        _ => "Apply",
+    }
+    [control(.Cancel, "Cancel", r.right() - 172.0, r.bottom() - 46.0, 70.0, 29.0),
+        control(.Accept, verb, r.right() - 94.0, r.bottom() - 46.0, 78.0, 29.0)]
+}
+
+priv fn rounded_path(c: std.ffi.MutPtr<u8>, r: Rect, radius: f64) needs { Cairo } {
+    Cairo.path(c)
+    Cairo.arc(c, r.right() - radius, r.top() + radius, radius, -1.57079632679, 0.0)
+    Cairo.arc(c, r.right() - radius, r.bottom() - radius, radius, 0.0, 1.57079632679)
+    Cairo.arc(c, r.left() + radius, r.bottom() - radius, radius, 1.57079632679, 3.14159265359)
+    Cairo.arc(c, r.left() + radius, r.top() + radius, radius, 3.14159265359, 4.71238898038)
+    Cairo.close_path(c)
+}
+
+priv fn rounded(c: std.ffi.MutPtr<u8>, r: Rect, radius: f64, color: Color) needs { Cairo } {
+    rounded_path(c, r, radius)
+    ink(c, color, 1.0)
+    Cairo.fill(c)
+}
+
+priv fn outlined(c: std.ffi.MutPtr<u8>, r: Rect, radius: f64, color: Color) needs { Cairo } {
+    rounded_path(c, r, radius)
+    ink(c, color, 1.0)
+    Cairo.fill_preserve(c)
+    ink(c, BORDER, 1.0)
+    Cairo.width(c, 1.0)
+    Cairo.stroke(c)
+}
+
+priv fn button(c: std.ffi.MutPtr<u8>, name: str, r: Rect, mouse: Point, active: bool) needs { Cairo } {
+    if active { rounded(c, r, 8.0, ACTIVE) }
+    else { outlined(c, r, 8.0, if r.contains(mouse) { HOVER } else { PANEL }) }
+    label(c, name, r.x + 9.0, r.y + r.h / 2.0 + 4.0, 12.0, if active { ACTIVE_TEXT } else { TEXT }, active)
+}
+
+priv fn grid(c: std.ffi.MutPtr<u8>, area: Rect, p: Page) needs { Cairo } {
+    let step = 24.0 * p.zoom
+    while step < 15.0 { step *= 2.0 }
+    while step > 46.0 { step /= 2.0 }
+    let x = CANVAS_ORIGIN.x - area.x - p.offset.x * p.zoom
+    let y = CANVAS_ORIGIN.y - area.y - p.offset.y * p.zoom
+    let dx = x - (x / step).floor() * step
+    let dy = y - (y / step).floor() * step
+    ink(c, DOT, 1.0)
+    for i in 0..=(area.w / step).to_u64() {
+        for j in 0..=(area.h / step).to_u64() {
+            Cairo.rectangle(c, area.x + dx + i.to_f64() * step, area.y + dy + j.to_f64() * step, 1.2, 1.2)
+        }
+    }
+    Cairo.fill(c)
+}
+
+priv fn selection(c: std.ffi.MutPtr<u8>, s: Editor, r: Rect, handle: bool) needs { Cairo } {
+    let a = s.screen(Point { x: r.x, y: r.y })
+    let b = s.screen(Point { x: r.right(), y: r.bottom() })
+    let frame = Rect.from_points(a, b)
+    if !handle {
+        fill_rect(c, frame, SELECTION.with_alpha(35))
+    }
+    ink(c, SELECTION, 1.0)
+    Cairo.width(c, 1.0)
+    Cairo.dash(c, [5.0, 4.0], 2, 0.0)
+    Cairo.rectangle(c, frame.x, frame.y, frame.w, frame.h)
+    Cairo.stroke(c)
+    Cairo.dash(c, [], 0, 0.0)
+    if handle {
+        rounded(c, Rect { x: b.x - 4.5, y: b.y - 4.5, w: 9.0, h: 9.0 }, 2.0, SELECTION)
+    }
+}
+
+priv fn draw_canvas(c: std.ffi.MutPtr<u8>, mut s: Editor) needs { Cairo, std.Unsafe } {
+    let area = s.canvas()
+    let p = s.board.pages[s.board.active]
+    fill_rect(c, area, WORKSPACE)
+    Cairo.save(c)
+    Cairo.rectangle(c, area.x, area.y, area.w, area.h)
+    Cairo.clip(c)
+    if s.grid { grid(c, area, p) }
+    Cairo.save(c)
+    Cairo.translate(c, CANVAS_ORIGIN.x, CANVAS_ORIGIN.y)
+    Cairo.scale(c, p.zoom, p.zoom)
+    Cairo.translate(c, -p.offset.x, -p.offset.y)
+    let corner = s.world(Point { x: area.x, y: area.y })
+    let visible = Rect { x: corner.x, y: corner.y, w: area.w / p.zoom, h: area.h / p.zoom }
+    for item in p.items {
+        if item.world_bounds().intersects(visible) { render_item(c, item, mut s.images, true) }
+    }
+    if s.draft is .Some(it) { render_item(c, it, mut s.images, true) }
+    Cairo.restore(c)
+    if s.selection_bounds() is .Some(r) { selection(c, s, r, true) }
+    if s.gesture == .Marquee { selection(c, s, Rect.from_points(s.first, s.world(s.last)), false) }
+    Cairo.restore(c)
+}
+
+priv fn draw_dialog(c: std.ffi.MutPtr<u8>, s: Editor) needs { Cairo } {
+    fill_rect(c, Rect { w: s.width, h: s.height }, Color.rgb(0, 0, 0).with_alpha(156))
+    let r = s.dialog_rect()
+    outlined(c, r, 18.0, PANEL)
+    let title = match s.prompt {
+        .Image => "Insert image",
+        .Text => "Canvas text",
+        .Color => "Custom stroke color",
+        .Name => "Rename page",
+        .ConfirmOpen | .ConfirmQuit => "Discard unsaved edits?",
+        .Closed => "",
+    }
+    label(c, title, r.x + 18.0, r.y + 33.0, 19.0, TEXT, true)
+    let hint = match s.prompt {
+        .Image => "Enter an image file path",
+        .Text => "Shift+Enter adds a line",
+        .Color => "Enter a hex color, such as #006f69",
+        .Name => "Enter a page name",
+        .ConfirmOpen | .ConfirmQuit => "Save your edits first if you want to keep them.",
+        .Closed => "",
+    }
+    label(c, hint, r.x + 18.0, r.y + 57.0, 12.0, MUTED, false)
+    if s.prompt != .ConfirmOpen && s.prompt != .ConfirmQuit {
+        let field = Rect { x: r.x + 16.0, y: r.y + 73.0, w: r.w - 32.0, h: 40.0 }
+        outlined(c, field, 8.0, if s.input_selected { HOVER } else { CHROME })
+        let n = s.input.len()
+        let input = if n > 62 { "…${s.input[s.input.floor_char_boundary(n - 60)..n]}" } else { s.input.clone() }
+        label(c, input.replace("\n", " ↵ "), field.x + 10.0, field.y + 25.0, 13.0, TEXT, false)
+    }
+    if !s.message.is_empty() { label(c, short_text(s.message, 43), r.x + 18.0, r.bottom() - 27.0, 12.0, SELECTION, false) }
+    for item in s.dialog_buttons() { button(c, item.name, item.rect, s.mouse, item.action == .Accept) }
+}
+
+priv fn draw_header_buttons(c: std.ffi.MutPtr<u8>, s: Editor) needs { Cairo } {
+    for group in header_controls() {
+        let track = group[0].rect.united(group[group.len() - 1].rect).adjust(4.0, 4.0)
+        outlined(c, track, 10.0, PANEL)
+        for item in group {
+            let r = item.rect
+            let active = item.action == .Grid && s.grid
+            let enabled = (item.action != .Undo || !s.undo.is_empty()) &&
+                (item.action != .Redo || !s.redo.is_empty())
+            if active || (enabled && r.contains(s.mouse)) {
+                rounded(c, r, 7.0, if active { ACTIVE } else { HOVER })
+            }
+            let color = if active { ACTIVE_TEXT } else if enabled { TEXT } else { MUTED.with_alpha(156) }
+            centered_label(c, item.name, r.center(), 12.0, color, active)
+        }
+    }
+}
+
+pub fn window_button(width: f64, index: u64) -> Rect {
+    Rect { x: width - WINDOW_CONTROLS_WIDTH.to_f64() + 4.0 + index.to_f64() * 33.0, y: 15.0, w: 31.0, h: 26.0 }
+}
+
+priv fn draw_window_buttons(c: std.ffi.MutPtr<u8>, s: Editor) needs { Cairo } {
+    let track = window_button(s.width, 0).united(window_button(s.width, 2)).adjust(4.0, 4.0)
+    outlined(c, track, 10.0, PANEL)
+    for i in 0..3 {
+        let box = window_button(s.width, i)
+        let hovered = box.contains(s.mouse)
+        if hovered {
+            let color = if i == 2 { Color.rgb(135, 44, 49) } else { HOVER }
+            rounded(c, box, 7.0, color)
+        }
+        let p = box.center()
+        let x = p.x
+        let y = p.y
+        Cairo.path(c)
+        Cairo.width(c, 1.25)
+        Cairo.cap(c, 1)
+        Cairo.join(c, 1)
+        ink(c, if hovered { ACTIVE } else { TEXT }, 1.0)
+        match i {
+            0 => {
+                Cairo.move_to(c, x - 4.5, y)
+                Cairo.line_to(c, x + 4.5, y)
+            }
+            1 => {
+                if s.maximized {
+                    Cairo.rectangle(c, x - 5.0, y - 2.5, 7.5, 7.5)
+                    Cairo.move_to(c, x - 2.5, y - 2.5)
+                    Cairo.line_to(c, x - 2.5, y - 5.0)
+                    Cairo.line_to(c, x + 5.0, y - 5.0)
+                    Cairo.line_to(c, x + 5.0, y + 2.5)
+                    Cairo.line_to(c, x + 2.5, y + 2.5)
+                } else {
+                    Cairo.rectangle(c, x - 4.5, y - 4.5, 9.0, 9.0)
+                }
+            }
+            _ => {
+                Cairo.move_to(c, x - 3.75, y - 3.75)
+                Cairo.line_to(c, x + 3.75, y + 3.75)
+                Cairo.move_to(c, x - 3.75, y + 3.75)
+                Cairo.line_to(c, x + 3.75, y - 3.75)
+            }
+        }
+        Cairo.stroke(c)
+    }
+}
+
+pub fn draw_editor(c: std.ffi.MutPtr<u8>, mut s: Editor) needs { Cairo, std.Unsafe } {
+    Cairo.operator(c, 0)
+    Cairo.paint(c)
+    Cairo.operator(c, 2)
+    let frame = Rect { w: s.width, h: s.height }
+    if !s.maximized {
+        rounded_path(c, frame, 18.0)
+        Cairo.clip(c)
+    }
+    fill_rect(c, frame, CHROME)
+    draw_canvas(c, mut s)
+    rule(c, Point { y: HEADER - 0.5 }, Point { x: s.width, y: HEADER - 0.5 }, BORDER)
+    rule(c, Point { y: s.height - STATUS }, Point { x: s.width, y: s.height - STATUS }, BORDER)
+    label(c, "qDraw", 16.0, 34.0, 22.0, TEXT, true)
+    draw_header_buttons(c, s)
+    let name = if s.file.is_empty() { "Untitled board" } else { board_name(s.file) }
+    let flag = if s.dirty { " •" } else { "" }
+    label(c, short_text("$name$flag", ((s.width - WINDOW_CONTROLS_WIDTH.to_f64() - 656.0) / 7.0).to_u64()), 647.0, 34.0, 12.0, MUTED, false)
+
+    let shadow = Rect { y: TOOL_PANEL.y + 4.0, ..TOOL_PANEL }
+    rounded(c, shadow.adjust(2.0, 2.0), 19.0, Color.rgb(0, 0, 0).with_alpha(100))
+    outlined(c, TOOL_PANEL, 17.0, PANEL)
+    let tool_list = tools()
+    for i in 0..tool_list.len() {
+        let t = tool_list[i]
+        let box = tool_row(i)
+        let active = s.tool == t.tool
+        if active || box.contains(s.mouse) {
+            rounded(c, box, 7.0, if active { ACTIVE } else { HOVER })
+        }
+        label(c, t.name, box.x + 10.0, box.y + 17.0, 12.0, if active { ACTIVE_TEXT } else { TEXT }, active)
+        let shortcut = if active { Color.rgb(93, 93, 103) } else { MUTED }
+        label(c, t.key, box.right() - 18.0, box.y + 17.0, 11.0, shortcut, false)
+    }
+    let separator = TOOL_PANEL.y + 366.0
+    rule(c, Point { x: TOOL_PANEL.x + 12.0, y: separator }, Point { x: TOOL_PANEL.right() - 12.0, y: separator }, BORDER)
+    label(c, "Stroke", TOOL_PANEL.x + 14.0, TOOL_PANEL.y + 383.0, 11.0, MUTED, true)
+    let colors = palette()
+    for i in 0..colors.len() {
+        let box = swatch(i)
+        if colors[i] == s.color || box.contains(s.mouse) { rounded(c, box.adjust(2.0, 2.0), 7.0, ACTIVE) }
+        rounded(c, box, 5.0, canvas_color(colors[i], true))
+    }
+    let width = s.stroke.to_u64()
+    label(c, "$width px", TOOL_PANEL.x + 50.0, TOOL_PANEL.y + 494.0, 11.0, MUTED, false)
+
+    for item in controls(s) {
+        let active = item.action == .Fill && s.fill
+        button(c, item.name, item.rect, s.mouse, active)
+    }
+    let zoom = (s.board.pages[s.board.active].zoom * 100.0).round().to_u64()
+    let n = s.selected.len()
+    let status = if !s.message.is_empty() { s.message.clone() }
+        else if n > 0 { "$n selected" }
+        else { "Scroll to zoom · Hold Space to pan" }
+    label(c, short_text(status, ((s.width - 510.0) / 7.0).to_u64()), 18.0, s.height - 12.0, 12.0, MUTED, false)
+    label(c, "$zoom%", s.width - 356.0, s.height - 12.0, 12.0, TEXT, true)
+    if s.prompt != .Closed { draw_dialog(c, s) }
+    draw_window_buttons(c, s)
+}

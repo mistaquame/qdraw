@@ -1,0 +1,42 @@
+namespace qdraw
+
+test "all four window corners round and become square when maximized" {
+    provide { Cairo, std.Unsafe } {
+        let w: i32 = 860
+        let h: i32 = 680
+        let surface = Cairo.surface(0, w, h)
+        defer Cairo.destroy_surface(surface)
+        let editor = Editor { width: w.to_f64(), height: h.to_f64() }
+
+        let c = Cairo.context(surface)
+        draw_editor(c, mut editor)
+        Cairo.destroy(c)
+        Cairo.flush(surface)
+        let .Some(data) = Cairo.data(surface) else { assert false; return }
+        let pixels = std.ffi.MutPtr.from_raw<u32>(data.raw())
+        let stride = (Cairo.stride(surface) / 4).to_u64()
+        let last = (h - 1).to_u64() * stride
+        assert pixels.read_at(0) >> 24 == 0
+        assert pixels.read_at((w - 1).to_u64()) >> 24 == 0
+        assert pixels.read_at(26) >> 24 == 255
+        assert pixels.read_at(last) >> 24 == 0
+        assert pixels.read_at(last + (w - 1).to_u64()) >> 24 == 0
+        assert pixels.read_at(last + 26) >> 24 == 255
+
+        editor.maximized = true
+        let c = Cairo.context(surface)
+        draw_editor(c, mut editor)
+        Cairo.destroy(c)
+        Cairo.flush(surface)
+        assert pixels.read_at(0) >> 24 == 255
+        assert pixels.read_at(last) >> 24 == 255
+
+        editor.maximized = false
+        let c = Cairo.context(surface)
+        draw_editor(c, mut editor)
+        Cairo.destroy(c)
+        Cairo.flush(surface)
+        assert pixels.read_at(0) >> 24 == 0
+        assert pixels.read_at(last) >> 24 == 0
+    }
+}

@@ -1,0 +1,595 @@
+namespace qdraw
+
+pub fn board_name(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn open_file(mut s: Editor, path: str) -> bool needs { std.sys.Fs } {
+    let result: Option<Board> = try open_board(path)
+    let .Some(board) = result else {
+        s.message = "Could not open this qDraw board"
+        return false
+    }
+    s.cancel_gesture()
+    s.board = move board
+    s.file = path.clone()
+    s.undo.clear()
+    s.redo.clear()
+    s.selected.clear()
+    s.dirty = false
+    s.message = "Board opened"
+    true
+}
+
+priv fn save_file(mut s: Editor, path: str) -> bool needs { std.sys.Fs } {
+    let result = try save_board(s.board, path)
+    if result.is_err() {
+        s.message = "Could not save board"
+        return false
+    }
+    s.file = path.clone()
+    s.dirty = false
+    s.message = "Board saved"
+    true
+}
+
+priv fn import_image(mut s: Editor, path: str, at: Point) -> bool needs { std.sys.Fs } {
+    let file = try std.sys.Fs.read(path)
+    let .Ok(raw) = file else {
+        s.message = "Could not read image"
+        return false
+    }
+    let decoded = try image.decode(raw, image.Caps { max_pixels: 16_000_000 })
+    let .Ok(pic) = decoded else {
+        s.message = "Unsupported image or image too large"
+        return false
+    }
+    let encoded = try image.png_encode(pic)
+    let .Ok(png) = encoded else {
+        s.message = "Could not encode image"
+        return false
+    }
+    let scale = fmin(1.0, 480.0 / fmax(pic.w.to_f64(), pic.h.to_f64()))
+    let rect = Rect { x: at.x, y: at.y, w: pic.w.to_f64() * scale, h: pic.h.to_f64() * scale }
+    let item = new_image(rect, std.enc.base64_str(png, .Standard))
+    let i = s.board.active
+    s.snapshot()
+    s.selected.clear()
+    s.selected.push(s.board.pages[i].items.len())
+    s.tool = .Select
+    s.board.pages[i].items.push(move item)
+    s.message = "Image inserted"
+    true
+}
+
+priv fn begin_prompt(mut s: Editor, prompt: Prompt, value: str) {
+    s.message = ""
+    s.prompt = prompt
+    s.input = value.clone()
+    s.input_selected = !value.is_empty()
+}
+
+priv fn begin_picker(mut s: Editor, win: std.ffi.MutPtr<u8>, request: FileRequest) needs { Desktop, std.Unsafe } {
+    if s.picker.is_some() { return }
+    let location = match request {
+        .Open => s.file.clone(),
+        .Save => if s.file.is_empty() { "board.qdraw" } else { s.file.clone() },
+        .Export => "board.png",
+    }
+    s.picker = show_picker(request, win, location)
+    s.message = if s.picker.is_some() { "" } else { "Could not open the system file picker" }
+}
+
+priv fn open_candidate(mut s: Editor, path: str) needs { std.sys.Fs } {
+    if s.dirty {
+        s.pending_open = path.clone()
+        begin_prompt(mut s, .ConfirmOpen, "")
+    } else {
+        let _ = open_file(mut s, path)
+    }
+}
+
+priv fn complete_picker(mut s: Editor) -> bool needs { std.sys.Fs, Desktop, Cairo, std.Unsafe } {
+    let .Some(picker) = s.picker else { return false }
+    let choice = picker.choice()
+    if choice is .Pending { return false }
+    s.picker = .None
+    picker.release()
+    match move choice {
+        .Failed { reason } => {
+            s.message = if reason.is_empty() { "Could not open the system file picker" } else { reason.clone() }
+        }
+        .Selected { path } => {
+            let target = chosen_file_path(picker.request, path)
+            // Appending an extension can change the path the OS confirmed.
+            if target != path && (std.sys.Fs.exists(target) ?? true) {
+                s.message = "Select the full file name in the picker to replace it"
+                return true
+            }
+            match picker.request {
+                .Open => { open_candidate(mut s, target) }
+                .Save => { let _ = save_file(mut s, target) }
+                .Export => {
+                    let done = export_page(s.board.pages[s.board.active], target)
+                    s.message = if done { "Page exported" } else { "Could not export this page" }
+                }
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+priv fn request_quit(mut s: Editor) {
+    if s.picker.is_some() { return }
+    if s.dirty { begin_prompt(mut s, .ConfirmQuit, "") }
+    else { s.running = false }
+}
+
+priv fn accept(mut s: Editor) needs { std.sys.Fs, Cairo, std.Unsafe } {
+    let value = s.input.trim()
+    let close = match s.prompt {
+        .Closed => false,
+        .ConfirmOpen => {
+            let path = std.mem.take(mut s.pending_open)
+            let _ = open_file(mut s, path)
+            true
+        }
+        .ConfirmQuit => {
+            s.running = false
+            true
+        }
+        .Image => {
+            let at = s.world(s.work_area().center())
+            import_image(mut s, value, at)
+        }
+        .Text => {
+            let i = s.board.active
+            if s.text_target is .Some(target) {
+                s.snapshot()
+                if value.is_empty() {
+                    let _ = try s.board.pages[i].items.remove(target)
+                    s.selected.clear()
+                } else {
+                    s.board.pages[i].items[target].text = s.input.clone()
+                    s.board.pages[i].items[target].update_text_bounds()
+                }
+            } else if !value.is_empty() {
+                s.snapshot()
+                let it = new_text(s.text_at, s.input)
+                it.props.stroke_color = s.color
+                it.props.font_size = 20.0
+                it.update_text_bounds()
+                s.board.pages[i].items.push(move it)
+            }
+            s.text_target = .None
+            true
+        }
+        .Color => {
+            let bytes: [u8] = value
+            let valid = bytes.len == 7 && bytes[0] == '#'
+            if valid {
+                for j in 1..7 {
+                    let byte = bytes[j]
+                    valid = valid && ((byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F'))
+                }
+            }
+            if valid { s.change_color(parse_hex_color(value)) }
+            else { s.message = "Use six hex digits after #" }
+            valid
+        }
+        .Name => {
+            if !value.is_empty() {
+                s.snapshot()
+                s.board.pages[s.board.active].name = value.clone()
+            }
+            true
+        }
+    }
+    if close { s.prompt = .Closed }
+}
+
+priv fn activate(mut s: Editor, win: std.ffi.MutPtr<u8>, action: Action) needs { std.sys.Fs, Desktop, Cairo, std.Unsafe } {
+    match action {
+        .None => {}
+        .Open => { begin_picker(mut s, win, .Open) }
+        .Save => { begin_picker(mut s, win, .Save) }
+        .Export => { begin_picker(mut s, win, .Export) }
+        .Image => { begin_prompt(mut s, .Image, "") }
+        .Undo => { s.history(false) }
+        .Redo => { s.history(true) }
+        .Fit => { s.focus_board() }
+        .Grid => { s.grid = !s.grid }
+        .Prev => { s.page_step(false) }
+        .Next => { s.page_step(true) }
+        .NewPage => { s.add_page() }
+        .Name => {
+            let current = s.board.pages[s.board.active].name.clone()
+            begin_prompt(mut s, .Name, current)
+        }
+        .Color => { begin_prompt(mut s, .Color, s.color.hex()) }
+        .Narrower => { s.change_stroke(-1.0) }
+        .Wider => { s.change_stroke(1.0) }
+        .Fill => { s.change_fill() }
+        .Style => { s.change_style() }
+        .Group => { s.group(false) }
+        .Ungroup => { s.group(true) }
+        .Rotate => { s.rotate_selection(15.0) }
+        .Front => { s.layer(true) }
+        .Back => { s.layer(false) }
+        .Accept => { accept(mut s) }
+        .Cancel => {
+            s.prompt = .Closed
+            s.pending_open = ""
+            s.message = ""
+        }
+    }
+}
+
+priv fn pointer_down(mut s: Editor, win: std.ffi.MutPtr<u8>, p: Point, button: u8, shift: bool, clicks: u8) needs { std.sys.Fs, Desktop, Cairo, std.Unsafe } {
+    if button == 1 {
+        for i in 0..3 {
+            if window_button(s.width, i).contains(p) {
+                match i {
+                    0 => { let _ = Desktop.minimize(win) }
+                    1 => {
+                        if Desktop.flags(win) & WINDOW_MAXIMIZED != 0 { let _ = Desktop.restore(win) }
+                        else { let _ = Desktop.maximize(win) }
+                    }
+                    _ => { request_quit(mut s) }
+                }
+                return
+            }
+        }
+    }
+    if s.gesture != .Idle { return }
+    s.mouse = p
+    if s.prompt != .Closed {
+        for item in s.dialog_buttons() {
+            if item.rect.contains(p) && button == 1 { activate(mut s, win, item.action) }
+        }
+        return
+    }
+    if button == 1 {
+        for group in header_controls() {
+            for item in group {
+                if item.rect.contains(p) {
+                    activate(mut s, win, item.action)
+                    return
+                }
+            }
+        }
+        for item in controls(s) {
+            if item.rect.contains(p) {
+                activate(mut s, win, item.action)
+                return
+            }
+        }
+        let tool_list = tools()
+        for i in 0..tool_list.len() {
+            if tool_row(i).contains(p) {
+                s.change_tool(tool_list[i].tool)
+                return
+            }
+        }
+        let colors = palette()
+        for i in 0..colors.len() {
+            if swatch(i).contains(p) {
+                s.change_color(colors[i])
+                return
+            }
+        }
+    }
+    s.down(p, button, shift, clicks)
+}
+
+priv fn append_text(mut s: Editor, value: str) {
+    if s.prompt == .Closed || s.prompt == .ConfirmOpen || s.prompt == .ConfirmQuit || value.is_empty() { return }
+    if s.input_selected {
+        s.input = ""
+        s.input_selected = false
+    }
+    if s.input.len() + value.len() <= 65536 { s.input.push(value) }
+}
+
+priv fn prompt_key(mut s: Editor, win: std.ffi.MutPtr<u8>, key: u32, ctrl: bool, shift: bool) needs { std.sys.Fs, Desktop, Cairo, std.Unsafe } {
+    match key {
+        27 => { activate(mut s, win, .Cancel) }
+        13 => {
+            if s.prompt == .Text && shift { append_text(mut s, "\n") }
+            else { activate(mut s, win, .Accept) }
+        }
+        8 => {
+            if !s.input.is_empty() && s.prompt != .ConfirmOpen && s.prompt != .ConfirmQuit {
+                if s.input_selected { s.input = "" }
+                else { s.input = s.input[0..s.input.floor_char_boundary(s.input.len() - 1)].clone() }
+                s.input_selected = false
+            }
+        }
+        'a' if ctrl => {
+            if s.prompt != .ConfirmOpen && s.prompt != .ConfirmQuit { s.input_selected = true }
+        }
+        'v' if ctrl => {
+            if Desktop.clipboard_get() is .Some(p) {
+                append_text(mut s, native_string(std.ffi.Ptr.as_const(p)))
+                Desktop.free(p)
+            }
+        }
+        'c' if ctrl => {
+            provide { std.mem.Arena } {
+                let safe = std.ffi.CStr.from_str(s.input) ?? c""
+                let _ = Desktop.clipboard_set(safe)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn key_down(mut s: Editor, win: std.ffi.MutPtr<u8>, key: u32, mods: u16) needs { std.sys.Fs, Desktop, Cairo, std.Unsafe } {
+    let ctrl = mods & 0x00c0 != 0
+    let shift = mods & 3 != 0
+    if s.prompt != .Closed {
+        prompt_key(mut s, win, key, ctrl, shift)
+        return
+    }
+    if key == ' ' {
+        s.space = true
+        return
+    }
+    if key == 27 {
+        s.cancel_gesture()
+        s.selected.clear()
+        return
+    }
+    if s.gesture != .Idle { return }
+    if ctrl {
+        match key {
+            'o' => { activate(mut s, win, .Open) }
+            'e' => { activate(mut s, win, .Export) }
+            's' => { activate(mut s, win, .Save) }
+            'z' => { s.history(shift) }
+            'y' => { s.history(true) }
+            'a' => { s.select_all() }
+            'c' => { s.copy_selection(false) }
+            'x' => { s.copy_selection(true) }
+            'v' => { s.paste() }
+            'g' => { s.group(shift) }
+            'd' => {
+                s.copy_selection(false)
+                s.paste()
+            }
+            'q' => { request_quit(mut s) }
+            _ => {}
+        }
+        return
+    }
+    match key {
+        8 | 127 => { s.delete() }
+        0x4000004a | '0' => { s.focus_board() }
+        0x4000004b => { s.page_step(false) }
+        0x4000004e => { s.page_step(true) }
+        'v' => { s.change_tool(.Select) }
+        'h' => { s.change_tool(.Hand) }
+        'p' => { s.change_tool(.Pen) }
+        'e' => { s.change_tool(.Eraser) }
+        'l' => { s.change_tool(.Line) }
+        'a' => { s.change_tool(.Arrow) }
+        'r' => { s.change_tool(.Box) }
+        'o' => { s.change_tool(.Oval) }
+        'd' => { s.change_tool(.Diamond) }
+        'y' => { s.change_tool(.Triangle) }
+        'x' => { s.change_tool(.Xbox) }
+        't' => { s.change_tool(.Text) }
+        '+' | '=' => { s.zoom_at(s.work_area().center(), 1.2) }
+        '-' => { s.zoom_at(s.work_area().center(), 1.0 / 1.2) }
+        _ => {}
+    }
+}
+
+priv fn handle_event(mut s: Editor, win: std.ffi.MutPtr<u8>, ev: NativeEvent) -> bool needs { std.sys.Fs, Desktop, Cairo, std.Unsafe } {
+    let kind = ev.u32_at(0)
+    if s.picker.is_some() && (kind >= 0x300 || kind == 0x100 || kind == 0x210) { return false }
+    let shift = Desktop.modifiers() & 3 != 0
+    match kind {
+        0x100 | 0x210 => { request_quit(mut s) }
+        0x202 | 0x204 | 0x206 | 0x207 | 0x209 | 0x20a | 0x20b | 0x214 | 0x215 => {}
+        0x20f => {
+            s.space = false
+            s.cancel_gesture()
+        }
+        0x300 => { key_down(mut s, win, ev.u32_at(28), (ev.u32_at(32) & 0xffff).to_u16()) }
+        0x301 => {
+            if ev.u32_at(28) == ' ' { s.space = false }
+        }
+        0x303 => { append_text(mut s, ev.text_at(24)) }
+        0x400 => {
+            if ev.u32_at(20) == 0xfffffffe { return false }
+            s.pen_input = false
+            let p = ev.point_at(28)
+            if s.prompt == .Closed { s.motion(p, shift) } else { s.mouse = p }
+        }
+        0x401 | 0x402 => {
+            if ev.u32_at(20) == 0xfffffffe { return false }
+            s.pen_input = false
+            s.pressure = 0.5
+            let bits = ev.u32_at(24)
+            let button = (bits & 255).to_u8()
+            let p = ev.point_at(28)
+            if kind == 0x401 { pointer_down(mut s, win, p, button, shift, ((bits >> 16) & 255).to_u8()) }
+            else { s.up(p, button, shift) }
+        }
+        0x403 => {
+            let p = ev.point_at(36)
+            if s.prompt == .Closed && s.gesture == .Idle && s.over_canvas(p) {
+                let dir = if ev.u32_at(32) == 1 { -1.0 } else { 1.0 }
+                let factor = (std.num.clamp(ev.f64_at(28) * dir, -7.0, 7.0) * 0.16).exp()
+                s.zoom_at(p, factor)
+            }
+        }
+        0x1000 => {
+            if s.prompt != .Closed || s.gesture != .Idle { return false }
+            let path = ev.text_at(40)
+            if std.text.ascii_lower_str(path).ends_with(".qdraw") {
+                open_candidate(mut s, path)
+            } else {
+                let at = s.world(s.work_area().center())
+                let _ = import_image(mut s, path, at)
+            }
+        }
+        0x1302 | 0x1303 => {
+            s.pen_input = true
+            let p = ev.point_at(28)
+            if kind == 0x1302 { pointer_down(mut s, win, p, 1, shift, 1) }
+            else { s.up(p, 1, shift) }
+        }
+        0x1306 => {
+            s.pen_input = true
+            let p = ev.point_at(28)
+            if s.prompt == .Closed { s.motion(p, shift) } else { s.mouse = p }
+        }
+        0x1307 => {
+            if ev.u32_at(36) != 0 { return false }
+            s.pen_input = true
+            s.pressure = std.num.clamp(ev.f64_at(40), 0.0, 1.0)
+            if s.gesture == .Draw { s.motion(ev.point_at(28), shift) }
+        }
+        _ => return false,
+    }
+    true
+}
+
+priv struct Frame {
+    surface: std.ffi.MutPtr<u8>,
+    texture: std.ffi.MutPtr<u8>,
+    width: i32,
+    height: i32,
+}
+
+priv fn Frame.release(f: Frame) needs { Desktop, Cairo } {
+    Desktop.close_texture(f.texture)
+    Cairo.destroy_surface(f.surface)
+}
+
+priv fn new_frame(renderer: std.ffi.MutPtr<u8>, w: i32, h: i32) -> Option<Frame> needs { Desktop, Cairo } {
+    if w <= 0 || h <= 0 || w > 16384 || h > 16384 { return .None }
+    let surface = Cairo.surface(0, w, h)
+    if Cairo.surface_status(surface) != 0 {
+        Cairo.destroy_surface(surface)
+        return .None
+    }
+    let .Some(texture) = Desktop.texture(renderer, 0x16362004, 1, w, h) else {
+        Cairo.destroy_surface(surface)
+        return .None
+    }
+    // Cairo has already premultiplied the window pixels, including the corner mask.
+    if !Desktop.texture_blend(texture, 0) {
+        Desktop.close_texture(texture)
+        Cairo.destroy_surface(surface)
+        return .None
+    }
+    .Some(Frame { surface, texture, width: w, height: h })
+}
+
+priv fn redraw(mut s: Editor, f: Frame, renderer: std.ffi.MutPtr<u8>) needs { Desktop, Cairo, std.Unsafe } {
+    s.width = f.width.to_f64()
+    s.height = f.height.to_f64()
+    let c = Cairo.context(f.surface)
+    draw_editor(c, mut s)
+    Cairo.destroy(c)
+    Cairo.flush(f.surface)
+    if Cairo.data(f.surface) is .Some(data) {
+        let _ = Desktop.copy_pixels(f.texture, .None, data, Cairo.stride(f.surface))
+        let _ = Desktop.draw_texture(renderer, f.texture, .None, .None)
+        let _ = Desktop.present(renderer)
+    }
+}
+
+priv fn app(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, Desktop, Cairo, std.Unsafe } {
+    let linux = std.os.target() is .Linux
+    if linux {
+        // Override environment hints as well as SDL's default driver selection.
+        if !Desktop.set_hint(c"SDL_VIDEO_DRIVER", c"wayland", 2) ||
+            !Desktop.set_hint(c"SDL_FRAMEBUFFER_ACCELERATION", c"0", 2) ||
+            !Desktop.set_hint(c"SDL_FILE_DIALOG_DRIVER", c"portal", 2) {
+            std.sys.Stdio.eprintln("Could not configure native Wayland video")
+            return 1
+        }
+    }
+    if !Desktop.init(0x20) {
+        let details = Desktop.error().to_str() ?? ""
+        std.sys.Stdio.eprintln("Could not initialize SDL: $details")
+        return 1
+    }
+    defer Desktop.quit()
+    if linux {
+        let driver = (Desktop.video_driver() ?? c"").to_str() ?? ""
+        if driver != "wayland" {
+            std.sys.Stdio.eprintln("qDraw requires native Wayland on Linux")
+            return 1
+        }
+    }
+    let flags = WINDOW_BORDERLESS | WINDOW_RESIZABLE | WINDOW_TRANSPARENT
+    let .Some(win) = Desktop.window(c"qDraw", 1120, 760, flags) else {
+        let details = Desktop.error().to_str() ?? ""
+        std.sys.Stdio.eprintln("Could not open a window: $details")
+        return 1
+    }
+    defer Desktop.close(win)
+    let _ = Desktop.min_size(win, 860, 680)
+    let _ = Desktop.set_hit_test(win, Desktop.hit_test_callback(), .None)
+    let renderer_name: Option<std.ffi.CStr> = if linux { .Some(c"software") } else { .None }
+    let .Some(renderer) = Desktop.renderer(win, renderer_name) else {
+        let details = Desktop.error().to_str() ?? ""
+        std.sys.Stdio.eprintln("Could not initialize the renderer: $details")
+        return 1
+    }
+    defer Desktop.close_renderer(renderer)
+    let w: i32 = 1120
+    let h: i32 = 760
+    let _ = Desktop.size(win, mut w, mut h)
+    let .Some(frame) = new_frame(renderer, w, h) else { return 1 }
+    defer frame.release()
+    let state = Editor {}
+    defer state.images.clear()
+    if args.len > 0 { let _ = open_file(mut state, args[0]) }
+    redraw(mut state, frame, renderer)
+    let ev = NativeEvent {}
+    while state.running {
+        // The Wayland event wait has to periodically pump the file chooser's D-Bus reply.
+        let received = if state.picker.is_some() { Desktop.wait_timeout(mut ev, 40) } else { Desktop.wait(mut ev) }
+        if !received && state.picker.is_none() { break }
+        let was_text = state.prompt != .Closed && state.prompt != .ConfirmOpen && state.prompt != .ConfirmQuit
+        let changed = false
+        if received {
+            changed = handle_event(mut state, win, ev)
+            for _ in 0..64 {
+                if !state.running || !Desktop.poll(mut ev) { break }
+                changed = handle_event(mut state, win, ev) || changed
+            }
+        }
+        if !state.running { break }
+        changed = complete_picker(mut state) || changed
+        let editing = state.prompt != .Closed && state.prompt != .ConfirmOpen && state.prompt != .ConfirmQuit
+        if editing && !was_text { let _ = Desktop.text_start(win) }
+        if was_text && !editing { let _ = Desktop.text_stop(win) }
+        if changed {
+            state.maximized = Desktop.flags(win) & WINDOW_MAXIMIZED != 0
+            let _ = Desktop.size(win, mut w, mut h)
+            if w != frame.width || h != frame.height {
+                if new_frame(renderer, w, h) is .Some(next) {
+                    let old = std.mem.replace(mut frame, move next)
+                    old.release()
+                }
+            }
+            redraw(mut state, frame, renderer)
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Desktop, Cairo, std.Unsafe } {
+        app(std.os.args())
+    }
+}

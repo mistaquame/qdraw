@@ -1,0 +1,352 @@
+namespace qdraw
+
+
+pub const PAPER: Color = Color { r: 250, g: 250, b: 247 }
+pub const INK: Color = Color { r: 36, g: 52, b: 60 }
+
+
+// The canvas needs legible ink on a dark background. Use original colors for export.
+pub fn canvas_color(c: Color, dark: bool) -> Color {
+    if !dark { return c }
+    if c.with_alpha(255) == INK { return Color.rgb(235, 236, 241).with_alpha(c.a) }
+    let lightness = c.r.to_f64() * 0.2126 + c.g.to_f64() * 0.7152 + c.b.to_f64() * 0.0722
+    let amount = fmax(0.0, (132.0 - lightness) / (255.0 - fmin(lightness, 254.0)))
+    Color {
+        r: (c.r.to_f64() + (255.0 - c.r.to_f64()) * amount).round().to_u8(),
+        g: (c.g.to_f64() + (255.0 - c.g.to_f64()) * amount).round().to_u8(),
+        b: (c.b.to_f64() + (255.0 - c.b.to_f64()) * amount).round().to_u8(),
+        a: c.a,
+    }
+}
+
+pub fn ink(c: std.ffi.MutPtr<u8>, color: Color, alpha: f64) needs { Cairo } {
+    Cairo.color(c, color.r.to_f64() / 255.0, color.g.to_f64() / 255.0, color.b.to_f64() / 255.0,
+        alpha * color.a.to_f64() / 255.0)
+}
+
+pub fn fill_rect(c: std.ffi.MutPtr<u8>, r: Rect, color: Color) needs { Cairo } {
+    ink(c, color, 1.0)
+    Cairo.rectangle(c, r.x, r.y, r.w, r.h)
+    Cairo.fill(c)
+}
+
+pub fn rule(c: std.ffi.MutPtr<u8>, a: Point, b: Point, color: Color) needs { Cairo } {
+    ink(c, color, 1.0)
+    Cairo.width(c, 1.0)
+    Cairo.move_to(c, a.x, a.y)
+    Cairo.line_to(c, b.x, b.y)
+    Cairo.stroke(c)
+}
+
+pub fn label(c: std.ffi.MutPtr<u8>, value: str, x: f64, y: f64, size: f64, color: Color, bold: bool) needs { Cairo } {
+    provide { std.mem.Arena } {
+        let v = std.ffi.CStr.from_str(value) ?? c""
+        Cairo.font(c, c"Sans", 0, if bold { 1 } else { 0 })
+        Cairo.font_size(c, size)
+        ink(c, color, 1.0)
+        Cairo.move_to(c, x, y)
+        Cairo.text(c, v)
+    }
+}
+
+pub fn centered_label(c: std.ffi.MutPtr<u8>, value: str, center: Point, size: f64, color: Color, bold: bool) needs { Cairo } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(value) ?? c""
+        Cairo.font(c, c"Sans", 0, if bold { 1 } else { 0 })
+        Cairo.font_size(c, size)
+        let extents = TextExtents {}
+        Cairo.measure(c, text, mut extents)
+        ink(c, color, 1.0)
+        Cairo.move_to(c, center.x - extents.width / 2.0 - extents.x_bearing, center.y + size / 3.0)
+        Cairo.text(c, text)
+    }
+}
+
+priv fn draw_path(c: std.ffi.MutPtr<u8>, path: Path) needs { Cairo } {
+    let last = Point {}
+    let start = Point {}
+    for cmd in path.cmds {
+        match cmd {
+            .MoveTo { p } => {
+                Cairo.move_to(c, p.x, p.y)
+                last = p
+                start = p
+            }
+            .LineTo { p } => {
+                Cairo.line_to(c, p.x, p.y)
+                last = p
+            }
+            .QuadTo { c: ctrl, p } => {
+                let a = lerp(last, ctrl, 2.0 / 3.0)
+                let b = lerp(p, ctrl, 2.0 / 3.0)
+                Cairo.curve(c, a.x, a.y, b.x, b.y, p.x, p.y)
+                last = p
+            }
+            .Close => {
+                Cairo.close_path(c)
+                last = start
+            }
+        }
+    }
+}
+
+priv fn shape_path(c: std.ffi.MutPtr<u8>, it: Item, r: Rect) needs { Cairo } {
+    Cairo.path(c)
+    if it.kind == .Ellipse {
+        Cairo.save(c)
+        let center = r.center()
+        Cairo.translate(c, center.x, center.y)
+        Cairo.scale(c, r.w / 2.0, r.h / 2.0)
+        Cairo.arc(c, 0.0, 0.0, 1.0, 0.0, 6.283185307179586)
+        Cairo.close_path(c)
+        Cairo.restore(c)
+    } else if it.kind == .Rectangle && it.props.corner_type == .Rounded {
+        let radius = fmin(12.0, fmin(r.w, r.h) / 2.0)
+        Cairo.arc(c, r.right() - radius, r.top() + radius, radius, -1.57079632679, 0.0)
+        Cairo.arc(c, r.right() - radius, r.bottom() - radius, radius, 0.0, 1.57079632679)
+        Cairo.arc(c, r.left() + radius, r.bottom() - radius, radius, 1.57079632679, 3.14159265359)
+        Cairo.arc(c, r.left() + radius, r.top() + radius, radius, 3.14159265359, 4.71238898038)
+        Cairo.close_path(c)
+    } else {
+        let pts = shape_polygon(it)
+        if pts.is_empty() { return }
+        Cairo.move_to(c, pts[0].x, pts[0].y)
+        for i in 1..pts.len() {
+            Cairo.line_to(c, pts[i].x, pts[i].y)
+        }
+        Cairo.close_path(c)
+    }
+}
+
+priv fn hatched_fill(c: std.ffi.MutPtr<u8>, it: Item, r: Rect, color: Color, alpha: f64) needs { Cairo } {
+    Cairo.save(c)
+    Cairo.clip(c)
+    ink(c, color, alpha)
+    Cairo.dash(c, [], 0, 0.0)
+    Cairo.width(c, 1.0)
+    let span = r.w + r.h
+    let step = fmax(8.0, span / 512.0)
+    let count = (span / step).ceil().to_u64()
+    for i in 0..=count {
+        let x = r.x - r.h + i.to_f64() * step
+        Cairo.move_to(c, x, r.bottom())
+        Cairo.line_to(c, x + r.h, r.top())
+        if it.props.background_style == .CrossDiagonal {
+            Cairo.move_to(c, x, r.top())
+            Cairo.line_to(c, x + r.h, r.bottom())
+        }
+    }
+    Cairo.stroke(c)
+    Cairo.restore(c)
+    shape_path(c, it, r)
+}
+
+priv fn draw_shape(c: std.ffi.MutPtr<u8>, it: Item, stroke: Color, alpha: f64, dark: bool) needs { Cairo } {
+    let r = Rect.from_points(it.start, it.end)
+    if r.is_empty() { return }
+    shape_path(c, it, r)
+    if it.is_filled() {
+        let fill = canvas_color(it.props.background_color, dark)
+        if it.props.background_style == .Solid {
+            ink(c, fill, alpha)
+            Cairo.fill_preserve(c)
+        } else {
+            hatched_fill(c, it, r, fill, alpha)
+        }
+    }
+    ink(c, stroke, alpha)
+    Cairo.stroke(c)
+    if it.kind == .Xbox {
+        Cairo.move_to(c, r.x, r.y)
+        Cairo.line_to(c, r.right(), r.bottom())
+        Cairo.move_to(c, r.right(), r.y)
+        Cairo.line_to(c, r.x, r.bottom())
+        Cairo.stroke(c)
+    }
+}
+
+priv fn draw_line(c: std.ffi.MutPtr<u8>, it: Item) needs { Cairo } {
+    let from = it.start
+    let to = it.end
+    if it.kind == .Arrow && it.props.start_arrow != .None { from = arrow_line_start(it.start, it.end) }
+    if it.kind == .Arrow && it.props.end_arrow != .None { to = arrow_line_end(it.start, it.end) }
+    Cairo.move_to(c, from.x, from.y)
+    Cairo.line_to(c, to.x, to.y)
+    Cairo.stroke(c)
+    Cairo.dash(c, [], 0, 0.0)
+    if it.kind == .Arrow {
+        draw_arrow_head(c, it.props.start_arrow, it.start, from)
+        draw_arrow_head(c, it.props.end_arrow, it.end, to)
+    }
+}
+
+priv fn draw_arrow_head(c: std.ffi.MutPtr<u8>, kind: ArrowKind, tip: Point, base: Point) needs { Cairo } {
+    if kind == .None || dist(tip, base) < 0.001 { return }
+    draw_path(c, ArrowKind.path(kind, tip, base))
+    if kind.is_filled() { Cairo.fill(c) } else { Cairo.stroke(c) }
+}
+
+priv fn draw_text_item(c: std.ffi.MutPtr<u8>, it: Item) needs { Cairo } {
+    provide { std.mem.Arena } {
+        let family = std.ffi.CStr.from_str(it.props.font_family) ?? c"Sans"
+        let bold = if it.props.font_style & FONT_BOLD != 0 { 1 } else { 0 }
+        let italic = if it.props.font_style & FONT_ITALIC != 0 { 1 } else { 0 }
+        let size = it.props.font_size
+        Cairo.font(c, family, italic, bold)
+        Cairo.font_size(c, size)
+        let y = it.start.y + size
+        for line in it.text.lines() {
+            let txt = std.ffi.CStr.from_str(line) ?? c""
+            let ext = TextExtents {}
+            Cairo.measure(c, txt, mut ext)
+            let space = fmax(0.0, it.end.x - it.start.x - ext.x_advance)
+            let x = it.start.x + match it.props.text_alignment {
+                .Center => space / 2.0,
+                .Right => space,
+                _ => 0.0,
+            }
+            Cairo.move_to(c, x, y)
+            Cairo.text(c, txt)
+            Cairo.width(c, fmax(1.0, size / 16.0))
+            if it.props.font_style & FONT_UNDERLINE != 0 {
+                Cairo.move_to(c, x, y + size * 0.09)
+                Cairo.line_to(c, x + ext.x_advance, y + size * 0.09)
+            }
+            if it.props.font_style & FONT_STRIKEOUT != 0 {
+                Cairo.move_to(c, x, y - size * 0.3)
+                Cairo.line_to(c, x + ext.x_advance, y - size * 0.3)
+            }
+            Cairo.stroke(c)
+            y += size * 1.25
+        }
+    }
+}
+
+priv fn image_surface(data: str) -> Option<std.ffi.MutPtr<u8>> needs { Cairo, std.Unsafe } {
+    let bytes = try std.enc.base64_decode_vec(data, .Standard)
+    let .Ok(raw) = bytes else { return .None }
+    let decoded = try image.decode(raw, image.Caps { max_pixels: 16_000_000 })
+    let .Ok(pic) = decoded else { return .None }
+    let s = Cairo.surface(0, pic.w.to_i32(), pic.h.to_i32())
+    let p = Cairo.data(s)
+    let .Some(surface_data) = p else {
+        Cairo.destroy_surface(s)
+        return .None
+    }
+    let pixels = std.ffi.MutPtr.from_raw<u32>(surface_data.raw())
+    let stride = (Cairo.stride(s) / 4).to_u64()
+    for y in 0..pic.h.to_u64() {
+        for x in 0..pic.w.to_u64() {
+            let a = (y * pic.w.to_u64() + x) * 4
+            let alpha = pic.pixels[a + 3].to_u32()
+            let r = (pic.pixels[a].to_u32() * alpha + 127) / 255
+            let g = (pic.pixels[a + 1].to_u32() * alpha + 127) / 255
+            let b = (pic.pixels[a + 2].to_u32() * alpha + 127) / 255
+            pixels.write_at(y * stride + x, (alpha << 24) | (r << 16) | (g << 8) | b)
+        }
+    }
+    Cairo.dirty(s)
+    .Some(s)
+}
+
+pub struct ImageCache {
+    surfaces: Map<str, std.ffi.MutPtr<u8>> = Map.new(),
+}
+
+pub fn ImageCache.clear(mut cache: ImageCache) needs { Cairo } {
+    for key in cache.surfaces.keys_view() {
+        let s = cache.surfaces.get(key) ?? std.ffi.MutPtr.null<u8>()
+        if !s.is_null() { Cairo.destroy_surface(s) }
+    }
+    cache.surfaces = Map.new()
+}
+
+priv fn draw_image(c: std.ffi.MutPtr<u8>, it: Item, alpha: f64, mut cache: ImageCache) needs { Cairo, std.Unsafe } {
+    let rect = Rect.from_points(it.start, it.end)
+    if rect.is_empty() { return }
+    let surface = cache.surfaces.get(it.image_data) ?? std.ffi.MutPtr.null<u8>()
+    if surface.is_null() {
+        let .Some(decoded) = image_surface(it.image_data) else {
+            fill_rect(c, rect, Color.rgb(229, 232, 228))
+            label(c, "Image unavailable", rect.x + 8.0, rect.y + 20.0, 12.0, INK, false)
+            return
+        }
+        if cache.surfaces.len() >= 16 { cache.clear() }
+        cache.surfaces.insert(it.image_data.clone(), decoded)
+        surface = decoded
+    }
+    Cairo.translate(c, rect.x, rect.y)
+    Cairo.scale(c, rect.w / Cairo.image_width(surface).to_f64(), rect.h / Cairo.image_height(surface).to_f64())
+    Cairo.source(c, surface, 0.0, 0.0)
+    Cairo.paint_alpha(c, alpha)
+}
+
+pub fn render_item(c: std.ffi.MutPtr<u8>, it: Item, mut cache: ImageCache, dark: bool) needs { Cairo, std.Unsafe } {
+    let t = it.transform
+    let det = t.m11 * t.m22 - t.m12 * t.m21
+    if !std.f64.is_finite(det) || det.abs() < 1e-12 { return }
+    Cairo.save(c)
+    defer Cairo.restore(c)
+    Cairo.path(c)
+    Cairo.transform(c, CairoMatrix { xx: t.m11, yx: t.m12, xy: t.m21, yy: t.m22, x0: t.dx, y0: t.dy })
+    let alpha = it.props.opacity.to_f64() / 255.0
+    let stroke = canvas_color(it.props.stroke_color, dark)
+    ink(c, stroke, alpha)
+    let width = fmax(0.1, it.props.stroke_width)
+    Cairo.width(c, width)
+    Cairo.cap(c, 1)
+    Cairo.join(c, 1)
+    match it.props.stroke_style {
+        .Solid => { Cairo.dash(c, [], 0, 0.0) }
+        .DashLine => { Cairo.dash(c, [width * 4.0, width * 3.0], 2, 0.0) }
+        .DotLine => { Cairo.dash(c, [width * 0.1, width * 2.5], 2, 0.0) }
+    }
+    match it.kind {
+        .Line | .Arrow => { draw_line(c, it) }
+        .Text => { draw_text_item(c, it) }
+        .Image => { draw_image(c, it, alpha, mut cache) }
+        .Group => {
+            for child in it.children { render_item(c, child, mut cache, dark) }
+        }
+        .Freeform => {
+            if !it.path.is_empty() {
+                draw_path(c, it.path)
+                Cairo.fill(c)
+            }
+        }
+        _ => { draw_shape(c, it, stroke, alpha, dark) }
+    }
+}
+
+pub fn export_page(page: Page, path: str) -> bool needs { Cairo, std.Unsafe } {
+    if page.items.is_empty() { return false }
+    let bounds = page.items[0].world_bounds()
+    for i in 1..page.items.len() { bounds = bounds.united(page.items[i].world_bounds()) }
+    bounds = bounds.adjust(24.0, 24.0)
+    if !std.f64.is_finite(bounds.w) || !std.f64.is_finite(bounds.h) || bounds.w < 1.0 || bounds.h < 1.0 { return false }
+    let scale = fmin(1.0, 4096.0 / fmax(bounds.w, bounds.h))
+    let w = (bounds.w * scale).ceil().to_i32()
+    let h = (bounds.h * scale).ceil().to_i32()
+    provide { std.mem.Arena } {
+        let filename = try std.ffi.CStr.from_str(path)
+        let .Ok(name) = filename else { return false }
+        let svg = std.text.ascii_lower_str(path).ends_with(".svg")
+        let s = if svg { Cairo.svg(name, bounds.w, bounds.h) } else { Cairo.surface(0, w, h) }
+        defer Cairo.destroy_surface(s)
+        if Cairo.surface_status(s) != 0 { return false }
+        let c = Cairo.context(s)
+        ink(c, PAPER, 1.0)
+        Cairo.paint(c)
+        if !svg { Cairo.scale(c, scale, scale) }
+        Cairo.translate(c, -bounds.x, -bounds.y)
+        let cache = ImageCache {}
+        for item in page.items { render_item(c, item, mut cache, false) }
+        cache.clear()
+        Cairo.destroy(c)
+        if svg {
+            Cairo.finish(s)
+            return Cairo.surface_status(s) == 0
+        }
+        Cairo.png(s, name) == 0
+    }
+}

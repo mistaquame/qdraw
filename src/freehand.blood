@@ -1,0 +1,407 @@
+// Copyright (c) 2026 qDraw contributors. GPL-3.0-or-later.
+// Port of drawy's perfect-freehand stroke processing (common/utils/freehand.cpp).
+namespace qdraw
+
+@derive(Copy)
+pub struct StrokePoint {
+    point: Point = Point {},
+    vector: Point = Point {},
+    pressure: f64 = 1.0,
+}
+
+pub const MIN_STREAMLINE: f64 = 0.15
+pub const STREAMLINE_RANGE: f64 = 0.85
+pub const STREAMLINE: f64 = 0.7
+pub const THINNING: f64 = 0.5
+pub const SMOOTHING: f64 = 0.5
+
+pub fn umin(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+pub fn umax(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+
+pub fn get_stroke_radius(thickness: f64, pressure: f64) -> f64 {
+    thickness * (0.5 - THINNING * (0.5 - pressure))
+}
+
+fn push_unique(mut out: Vec<Point>, p: Point, min_distance: f64) {
+    if out.len() == 0 {
+        out.push(p)
+        return
+    }
+    if dist(out[out.len() - 1], p) >= min_distance {
+        out.push(p)
+    }
+}
+
+pub fn get_stroke_points(points: [Point], pressures: [f64], simulate_pressure: bool, thickness: f64) -> Vec<StrokePoint> {
+    let result: Vec<StrokePoint> = []
+    let np = points.len()
+    if points.len() != pressures.len() {
+        return result
+    }
+    if np == 0 {
+        return result
+    }
+    let initial_pressure = if simulate_pressure { 0.5 } else { pressures[0] }
+    result.push(StrokePoint { point: points[0], vector: Point {}, pressure: initial_pressure })
+    if np == 1 {
+        return result
+    }
+    let clamped = fmin(fmax(STREAMLINE, 0.0), 1.0)
+    let streamline_factor = MIN_STREAMLINE + (1.0 - clamped) * STREAMLINE_RANGE
+    let safe_thickness = fmax(1.0, thickness)
+
+    let pos = 1
+    while pos < np {
+        let target = points[pos]
+        let raw_pressure = pressures[pos]
+        let prev = result[result.len() - 1]
+        let interpolated = if streamline_factor >= 1.0 { target } else { lerp(prev.point, target, streamline_factor) }
+        let delta = Point { x: interpolated.x - prev.point.x, y: interpolated.y - prev.point.y }
+        let dist_sq = delta.x * delta.x + delta.y * delta.y
+        if dist_sq >= 1e-6 {
+            let press = if simulate_pressure {
+                let speed = fmin(1.0, dist_sq.sqrt() / safe_thickness)
+                let change = fmin(1.0, 1.0 - speed)
+                fmin(1.0, prev.pressure + (change - prev.pressure) * (speed * 0.275))
+            } else {
+                raw_pressure
+            }
+            result.push(StrokePoint { point: interpolated, vector: unit_vector(delta), pressure: press })
+        }
+        pos += 1
+    }
+
+    if streamline_factor < 1.0 {
+        let step: u64 = 0
+        let last = points[np - 1]
+        let last_p = pressures[np - 1]
+        while step < 8 {
+            let prev = result[result.len() - 1]
+            let interpolated = lerp(prev.point, last, streamline_factor)
+            let delta = Point { x: interpolated.x - prev.point.x, y: interpolated.y - prev.point.y }
+            let dist_sq = delta.x * delta.x + delta.y * delta.y
+            if dist_sq < 1e-6 {
+                break
+            }
+            let press = if simulate_pressure {
+                let speed = fmin(1.0, dist_sq.sqrt() / safe_thickness)
+                let change = fmin(1.0, 1.0 - speed)
+                fmin(1.0, prev.pressure + (change - prev.pressure) * (speed * 0.275))
+            } else {
+                last_p
+            }
+            result.push(StrokePoint { point: interpolated, vector: unit_vector(delta), pressure: press })
+            step += 1
+        }
+        let prev = result[result.len() - 1]
+        let delta = Point { x: last.x - prev.point.x, y: last.y - prev.point.y }
+        let dist_sq = delta.x * delta.x + delta.y * delta.y
+        if dist_sq >= 1e-6 {
+            let press = if simulate_pressure {
+                let speed = fmin(1.0, dist_sq.sqrt() / safe_thickness)
+                let change = fmin(1.0, 1.0 - speed)
+                fmin(1.0, prev.pressure + (change - prev.pressure) * (speed * 0.275))
+            } else {
+                last_p
+            }
+            result.push(StrokePoint { point: last, vector: unit_vector(delta), pressure: press })
+        }
+    }
+
+    if result.len() > 1 {
+        let v = result[1].vector
+        result.items.set(0, StrokePoint { point: result[0].point, vector: v, pressure: result[0].pressure })
+    }
+
+    if !simulate_pressure && result.len() > 2 {
+        let raw: Vec<f64> = []
+        for sp in result {
+            raw.push(sp.pressure)
+        }
+        let n = result.len()
+        let idx = 0
+        while idx < n {
+            let start: u64 = if idx > 2 { idx - 2 } else { 0 }
+            let end: u64 = if idx + 2 < n { idx + 2 } else { n - 1 }
+            let sum = 0.0
+            let k = start
+            while k <= end {
+                sum += raw[k]
+                k += 1
+            }
+            let avg = sum / (end - start + 1).to_f64()
+            let cur = result[idx]
+            result.items.set(idx, StrokePoint { point: cur.point, vector: cur.vector, pressure: avg })
+            idx += 1
+        }
+    }
+    result
+}
+
+pub fn get_stroke_polygon(points: [StrokePoint], thickness: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let n = points.len()
+    if n == 0 {
+        return out
+    }
+    if n == 1 {
+        let r = fmax(0.01, get_stroke_radius(thickness, points[0].pressure))
+        let steps: u64 = 24
+        let i = 0
+        while i < steps {
+            let delta = i.to_f64() / steps.to_f64()
+            let rv = rotate_vector(Point { x: r, y: 0.0 }, 2.0 * 3.141592653589793 * delta)
+            out.push(Point { x: rv.x + points[0].point.x, y: rv.y + points[0].point.y })
+            i += 1
+        }
+        return out
+    }
+
+    let left: Vec<Point> = []
+    let right: Vec<Point> = []
+    let min_distance = fmax(0.5, thickness * SMOOTHING * 0.5)
+
+    let r0 = fmax(0.01, get_stroke_radius(thickness, points[0].pressure))
+    let pv0 = Point { x: points[0].vector.y * r0, y: -points[0].vector.x * r0 }
+    left.push(Point { x: points[0].point.x + pv0.x, y: points[0].point.y + pv0.y })
+    right.push(Point { x: points[0].point.x - pv0.x, y: points[0].point.y - pv0.y })
+
+    let pos: u64 = 1
+    while pos + 1 < n {
+        let cur = points[pos]
+        let prev_unit = cur.vector
+        let next_unit = points[pos + 1].vector
+        let d = fmin(fmax(dot(prev_unit, next_unit), -1.0), 1.0)
+        let radius = fmax(0.01, get_stroke_radius(thickness, cur.pressure))
+
+        if d < 0.0 {
+            let sweep_angle = d.acos()
+            let cross = prev_unit.x * next_unit.y - prev_unit.y * next_unit.x
+            let is_right_turn = cross > 0.0
+            let prev_left = Point { x: prev_unit.y, y: -prev_unit.x }
+            let next_left = Point { x: next_unit.y, y: -next_unit.x }
+            let outer_normal = if is_right_turn { prev_left } else { Point { x: -prev_left.x, y: -prev_left.y } }
+            let inner_prev = if is_right_turn { Point { x: -prev_left.x, y: -prev_left.y } } else { prev_left }
+            let inner_next = if is_right_turn { Point { x: -next_left.x, y: -next_left.y } } else { next_left }
+            let signed_sweep = if is_right_turn { sweep_angle } else { -sweep_angle }
+
+            append_turn(mut left, mut right, is_right_turn, cur.point, radius, sweep_angle, signed_sweep, outer_normal, inner_prev, inner_next, min_distance)
+        } else {
+            let tangent = unit_vector(Point { x: prev_unit.x + next_unit.x, y: prev_unit.y + next_unit.y })
+            let pv = Point { x: tangent.y * radius, y: -tangent.x * radius }
+            let new_left = Point { x: cur.point.x + pv.x, y: cur.point.y + pv.y }
+            let new_right = Point { x: cur.point.x - pv.x, y: cur.point.y - pv.y }
+            let dl = Point { x: new_left.x - left[left.len() - 1].x, y: new_left.y - left[left.len() - 1].y }
+            if dot(dl, tangent) >= 0.0 && dist(left[left.len() - 1], new_left) >= min_distance {
+                left.push(new_left)
+            }
+            let dr = Point { x: new_right.x - right[right.len() - 1].x, y: new_right.y - right[right.len() - 1].y }
+            if dot(dr, tangent) >= 0.0 && dist(right[right.len() - 1], new_right) >= min_distance {
+                right.push(new_right)
+            }
+        }
+        pos += 1
+    }
+
+    let last = points[n - 1]
+    let rl = fmax(0.01, get_stroke_radius(thickness, last.pressure))
+    let pvl = Point { x: last.vector.y * rl, y: -last.vector.x * rl }
+    left.push(Point { x: last.point.x + pvl.x, y: last.point.y + pvl.y })
+    right.push(Point { x: last.point.x - pvl.x, y: last.point.y - pvl.y })
+
+    append_semicircle_cap(mut left, last.point, rl, min_distance)
+
+    right.reverse()
+
+    let first = points[0]
+    let rf = fmax(0.01, get_stroke_radius(thickness, first.pressure))
+    append_semicircle_cap(mut right, first.point, rf, min_distance)
+
+    for p in left {
+        out.push(p)
+    }
+    for p in right {
+        out.push(p)
+    }
+    out
+}
+
+fn append_turn(mut left: Vec<Point>, mut right: Vec<Point>, is_right_turn: bool, center: Point, radius: f64, sweep_angle: f64, signed_sweep: f64, outer_normal: Point, inner_prev: Point, inner_next: Point, min_distance: f64) {
+    let raw_steps = ((sweep_angle * radius / min_distance).ceil()).to_u64()
+    let cap_steps = umin(umax(raw_steps, 3), 13)
+    let start_vec = Point { x: outer_normal.x * radius, y: outer_normal.y * radius }
+    let i: u64 = 0
+    while i <= cap_steps {
+        let delta = i.to_f64() / cap_steps.to_f64()
+        let rv = rotate_vector(start_vec, signed_sweep * delta)
+        let outer_pt = Point { x: center.x + rv.x, y: center.y + rv.y }
+        if is_right_turn {
+            if i == cap_steps || dist(left[left.len() - 1], outer_pt) >= min_distance {
+                left.push(outer_pt)
+            }
+        } else {
+            if i == cap_steps || dist(right[right.len() - 1], outer_pt) >= min_distance {
+                right.push(outer_pt)
+            }
+        }
+        i += 1
+    }
+    let entry = Point { x: center.x + inner_prev.x * radius, y: center.y + inner_prev.y * radius }
+    let exit = Point { x: center.x + inner_next.x * radius, y: center.y + inner_next.y * radius }
+    if is_right_turn {
+        if dist(right[right.len() - 1], entry) >= min_distance {
+            right.push(entry)
+        }
+        if dist(right[right.len() - 1], exit) >= min_distance {
+            right.push(exit)
+        }
+    } else {
+        if dist(left[left.len() - 1], entry) >= min_distance {
+            left.push(entry)
+        }
+        if dist(left[left.len() - 1], exit) >= min_distance {
+            left.push(exit)
+        }
+    }
+}
+
+fn append_semicircle_cap(mut target: Vec<Point>, center: Point, radius: f64, min_distance: f64) {
+    let raw = (3.141592653589793 * radius / min_distance).ceil().to_u64()
+    let steps = umin(umax(raw, 6), 24)
+    let back = target[target.len() - 1]
+    let rv = Point { x: back.x - center.x, y: back.y - center.y }
+    let i: u64 = 1
+    while i < steps {
+        let delta = i.to_f64() / steps.to_f64()
+        let rot = rotate_vector(rv, 3.141592653589793 * delta)
+        target.push(Point { x: rot.x + center.x, y: rot.y + center.y })
+        i += 1
+    }
+}
+
+// Path representation -----------------------------------------------------
+
+@derive(Copy)
+pub enum PathCmd {
+    MoveTo { p: Point },
+    LineTo { p: Point },
+    QuadTo { c: Point, p: Point },
+    Close,
+}
+
+pub struct Path {
+    cmds: Vec<PathCmd> = [],
+}
+
+pub fn Path.new() -> Path { Path {} }
+
+pub fn Path.is_empty(p: Path) -> bool { p.cmds.len() == 0 }
+
+pub fn Path.move_to(mut p: Path, pt: Point) { p.cmds.push(PathCmd.MoveTo { p: pt }) }
+pub fn Path.line_to(mut p: Path, pt: Point) { p.cmds.push(PathCmd.LineTo { p: pt }) }
+pub fn Path.quad_to(mut p: Path, c: Point, pt: Point) { p.cmds.push(PathCmd.QuadTo { c: c, p: pt }) }
+pub fn Path.close(mut p: Path) { p.cmds.push(PathCmd.Close) }
+
+pub fn Path.append(mut p: Path, move other: Path) {
+    let cs = other.cmds
+    for c in cs {
+        p.cmds.push(move c)
+    }
+}
+
+// Exact-ish bounding box of a path (all control points, like QPainterPath::boundingRect)
+pub fn Path.bounds(p: Path) -> Rect {
+    let minx = 1e300
+    let miny = 1e300
+    let maxx = -1e300
+    let maxy = -1e300
+    let any = false
+    for c in p.cmds {
+        match c {
+            .MoveTo { p: q } => {
+                minx = fmin(minx, q.x)
+                maxx = fmax(maxx, q.x)
+                miny = fmin(miny, q.y)
+                maxy = fmax(maxy, q.y)
+                any = true
+            }
+            .LineTo { p: q } => {
+                minx = fmin(minx, q.x)
+                maxx = fmax(maxx, q.x)
+                miny = fmin(miny, q.y)
+                maxy = fmax(maxy, q.y)
+                any = true
+            }
+            .QuadTo { c: cc, p: q } => {
+                minx = fmin(minx, fmin(cc.x, q.x))
+                maxx = fmax(maxx, fmax(cc.x, q.x))
+                miny = fmin(miny, fmin(cc.y, q.y))
+                maxy = fmax(maxy, fmax(cc.y, q.y))
+                any = true
+            }
+            .Close => {}
+        }
+    }
+    if !any {
+        return Rect {}
+    }
+    Rect { x: minx, y: miny, w: maxx - minx, h: maxy - miny }
+}
+
+pub fn get_stroke_path(points: [Point]) -> Path {
+    let path = Path.new()
+    let n = points.len()
+    if n < 3 {
+        return path
+    }
+    let first_mid = Point {
+        x: (points[n - 1].x + points[0].x) / 2.0,
+        y: (points[n - 1].y + points[0].y) / 2.0,
+    }
+    path.move_to(first_mid)
+    let i: u64 = 0
+    while i < n {
+        let cur = points[i]
+        let next = points[(i + 1) % n]
+        let mid = Point { x: (cur.x + next.x) / 2.0, y: (cur.y + next.y) / 2.0 }
+        path.quad_to(cur, mid)
+        i += 1
+    }
+    path.close()
+    path
+}
+
+pub fn get_stroke_outline(points: [StrokePoint]) -> Path {
+    let path = Path.new()
+    let n = points.len()
+    if n == 0 {
+        return path
+    }
+    path.move_to(points[0].point)
+    if n == 1 {
+        path.line_to(points[0].point)
+        return path
+    }
+    let i: u64 = 0
+    while i + 1 < n {
+        let cur = points[i].point
+        let next = points[i + 1].point
+        let mid = Point { x: (cur.x + next.x) / 2.0, y: (cur.y + next.y) / 2.0 }
+        path.quad_to(cur, mid)
+        i += 1
+    }
+    path.line_to(points[n - 1].point)
+    path
+}
+
+pub struct Stroke {
+    pub path: Path,
+    pub last_pressure: f64,
+}
+
+pub fn get_stroke(points: [Point], pressures: [f64], simulate_pressure: bool, thickness: f64) -> Stroke {
+    let sps = get_stroke_points(points, pressures, simulate_pressure, thickness)
+    let last_pressure = if sps.len() > 0 { sps[sps.len() - 1].pressure } else { 1.0 }
+    let poly = get_stroke_polygon(sps, thickness)
+    Stroke { path: get_stroke_path(poly), last_pressure: last_pressure }
+}

@@ -1,0 +1,18 @@
+Package {
+    name: "qdraw"
+    version: "0.1.0"
+    toolchain: "0.0.25"
+    entry: "qdraw.main"
+    deps: [Dep { name: "image", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["SDL_*", "cairo_*", "qdraw_window_hit_test", "qdraw_file_choice"]
+        linux: Link {
+            lib_dirs: ["build/wayland/lib"]
+            libs: [
+                "qdraw-wayland-portal-sdl3", "qdraw-image-cairo", "wayland-client", "wayland-cursor", "wayland-egl",
+                "xkbcommon", "pixman-1", "fontconfig", "freetype", "png16", "z", "m", "pthread", "dl",
+            ]
+        }
+        windows: Link { libs: ["SDL3", "cairo"] }
+    }
+}

@@ -1,0 +1,9 @@
+namespace qdraw
+
+test "picker preserves selected paths and defaults missing extensions" {
+    assert chosen_file_path(.Open, "/tmp/My board.qdraw") == "/tmp/My board.qdraw"
+    assert chosen_file_path(.Save, "/tmp/My board") == "/tmp/My board.qdraw"
+    assert chosen_file_path(.Save, "/tmp/My board.QDRAW") == "/tmp/My board.QDRAW"
+    assert chosen_file_path(.Export, "/tmp/My board") == "/tmp/My board.png"
+    assert chosen_file_path(.Export, "/tmp/My board.SvG") == "/tmp/My board.SvG"
+}

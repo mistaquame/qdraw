@@ -1,0 +1,108 @@
+namespace qdraw
+
+@derive(Copy, std.Eq)
+pub enum FileRequest {
+    Open,
+    Save,
+    Export,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct NativeFileFilter {
+    name: std.ffi.Ptr<u8>,
+    pattern: std.ffi.Ptr<u8>,
+}
+
+@derive(Copy)
+pub struct FilePicker {
+    request: FileRequest,
+    result: u32,
+    filter: std.ffi.MutPtr<u8>,
+}
+
+pub enum FileChoice {
+    Pending,
+    Cancelled,
+    Failed { reason: str },
+    Selected { path: str },
+}
+
+// The dialog can complete on an SDL worker thread. Publish its result through SDL's
+// thread-safe properties and let the main loop own the editor and all file operations.
+@c_fn("qdraw_file_choice")
+pub fn file_choice(context: std.ffi.MutPtr<u8>, files: Option<std.ffi.Ptr<std.ffi.Ptr<u8>>>, _filter: i32) {
+    provide { Desktop, std.Unsafe } {
+        let result = context.raw().to_u32()
+        let status: i64 = if files is .Some(list) {
+            let path = list.read()
+            if path.is_null() { 2 }
+            else if Desktop.set_property_text(result, c"path", path) { 1 }
+            else { 3 }
+        } else {
+            let error = std.ffi.Ptr.from_raw<u8>(Desktop.error().as_ptr())
+            let _ = Desktop.set_property_text(result, c"error", error)
+            3
+        }
+        let _ = Desktop.set_property_number(result, c"status", status)
+    }
+}
+
+pub fn show_picker(request: FileRequest, win: std.ffi.MutPtr<u8>, location: str) -> Option<FilePicker> needs { Desktop, std.Unsafe } {
+    let .Some(filter) = Desktop.allocate(std.mem.size_of<NativeFileFilter>()) else { return .None }
+    let result = Desktop.properties()
+    if result == 0 {
+        Desktop.free(filter)
+        return .None
+    }
+
+    let name = if request == .Export { c"PNG or SVG images" } else { c"qDraw boards" }
+    let pattern = if request == .Export { c"png;svg" } else { c"qdraw" }
+    let data = std.ffi.MutPtr.from_raw<NativeFileFilter>(filter.raw())
+    data.write(NativeFileFilter {
+        name: std.ffi.Ptr.from_raw<u8>(name.as_ptr()),
+        pattern: std.ffi.Ptr.from_raw<u8>(pattern.as_ptr()),
+    })
+
+    let context = std.ffi.MutPtr.from_raw<u8>(result.to_u64())
+    let callback = Desktop.file_choice_callback()
+    provide { std.mem.Arena } {
+        let suggested: Option<std.ffi.CStr> = if location.is_empty() { .None } else { try std.ffi.CStr.from_str(location) }
+        if request == .Open {
+            Desktop.pick_open(callback, context, win, std.ffi.Ptr.as_const(data), 1, suggested, false)
+        } else {
+            Desktop.pick_save(callback, context, win, std.ffi.Ptr.as_const(data), 1, suggested)
+        }
+    }
+    .Some(FilePicker { request, result, filter })
+}
+
+pub fn FilePicker.choice(picker: FilePicker) -> FileChoice needs { Desktop } {
+    match Desktop.property_number(picker.result, c"status", 0) {
+        0 => .Pending,
+        1 => {
+            let text = Desktop.property_text(picker.result, c"path", .None) ?? c""
+            let path = text.to_str() ?? ""
+            if path.is_empty() { .Failed { reason: "" } } else { .Selected { path } }
+        }
+        2 => .Cancelled,
+        _ => {
+            let reason = (Desktop.property_text(picker.result, c"error", .None) ?? c"").to_str() ?? ""
+            .Failed { reason }
+        }
+    }
+}
+
+pub fn FilePicker.release(picker: FilePicker) needs { Desktop } {
+    Desktop.destroy_properties(picker.result)
+    Desktop.free(picker.filter)
+}
+
+pub fn chosen_file_path(request: FileRequest, path: str) -> str {
+    let lower = std.text.ascii_lower_str(path)
+    match request {
+        .Open => path.clone(),
+        .Save => if lower.ends_with(".qdraw") { path.clone() } else { "$path.qdraw" },
+        .Export => if lower.ends_with(".png") || lower.ends_with(".svg") { path.clone() } else { "$path.png" },
+    }
+}

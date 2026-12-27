@@ -1,0 +1,126 @@
+// Copyright (c) 2026 qDraw contributors. GPL-3.0-or-later.
+// Arrow head geometry ported from drawy (item/arrow/*arrowhead.cpp).
+namespace qdraw
+
+@derive(Copy, std.Eq, std.Json)
+pub enum ArrowKind {
+    None,
+    Open,
+    Unfilled,
+    Filled,
+    Circle,
+    Diamond,
+}
+
+pub const ARROW_HEAD_MAX_WIDTH: f64 = 20.0
+pub const ARROW_ANGLE_DEG: f64 = 30.0
+
+pub fn arrow_to_str(k: ArrowKind) -> str {
+    match k {
+        .None => "None",
+        .Open => "Open",
+        .Unfilled => "Unfilled",
+        .Filled => "Filled",
+        .Circle => "Circle",
+        .Diamond => "Diamond",
+    }
+}
+
+pub fn arrow_from_str(s: str) -> ArrowKind {
+    if s == "None" { .None }
+    else if s == "Open" { .Open }
+    else if s == "Unfilled" { .Unfilled }
+    else if s == "Filled" { .Filled }
+    else if s == "Circle" { .Circle }
+    else if s == "Diamond" { .Diamond }
+    else { .None }
+}
+
+pub fn ArrowKind.is_filled(k: ArrowKind) -> bool {
+    match k { .Filled => true, _ => false }
+}
+
+pub fn ArrowKind.path(k: ArrowKind, start: Point, end: Point) -> Path {
+    let path = Path.new()
+    match k {
+        .None => {
+            path.move_to(start)
+            path.line_to(end)
+        }
+        .Open => {
+            let length = dist(start, end) / 2.0
+            let v = perp(Point { x: start.x - end.x, y: start.y - end.y })
+            let vec = Point { x: v.x * length, y: v.y * length }
+            let first = Point { x: vec.x + end.x, y: vec.y + end.y }
+            let second = Point { x: -vec.x + end.x, y: -vec.y + end.y }
+            path.move_to(start)
+            path.line_to(end)
+            path.line_to(start)
+            path.line_to(first)
+            path.line_to(start)
+            path.line_to(second)
+        }
+        .Unfilled => {
+            let length = dist(start, end) / 2.0
+            let v = perp(Point { x: start.x - end.x, y: start.y - end.y })
+            let vec = Point { x: v.x * length, y: v.y * length }
+            let first = Point { x: vec.x + end.x, y: vec.y + end.y }
+            let second = Point { x: -vec.x + end.x, y: -vec.y + end.y }
+            path.move_to(start)
+            path.line_to(first)
+            path.line_to(second)
+            path.close()
+        }
+        .Filled => {
+            let length = dist(start, end) * (ARROW_ANGLE_DEG * 3.141592653589793 / 180.0).tan()
+            let v = perp(Point { x: start.x - end.x, y: start.y - end.y })
+            let vec = Point { x: v.x * length, y: v.y * length }
+            let first = Point { x: vec.x + end.x, y: vec.y + end.y }
+            let second = Point { x: -vec.x + end.x, y: -vec.y + end.y }
+            path.move_to(start)
+            path.line_to(first)
+            path.line_to(second)
+            path.close()
+        }
+        .Circle => {
+            let radius = dist(start, end) / 2.0
+            let mid = Point { x: (start.x + end.x) / 2.0, y: (start.y + end.y) / 2.0 }
+            add_circle(mut path, mid, radius)
+        }
+        .Diamond => {
+            let mid = Point { x: (start.x + end.x) / 2.0, y: (start.y + end.y) / 2.0 }
+            let length = dist(start, end) / 3.0
+            let v = perp(Point { x: start.x - end.x, y: start.y - end.y })
+            let vec = Point { x: v.x * length, y: v.y * length }
+            path.move_to(end)
+            path.line_to(Point { x: vec.x + mid.x, y: vec.y + mid.y })
+            path.line_to(start)
+            path.line_to(Point { x: -vec.x + mid.x, y: -vec.y + mid.y })
+            path.close()
+        }
+    }
+    path
+}
+
+fn add_circle(mut path: Path, mid: Point, radius: f64) {
+    let k = 0.5522847498 * radius
+    path.move_to(Point { x: mid.x + radius, y: mid.y })
+    path.quad_to(Point { x: mid.x + radius, y: mid.y + k }, Point { x: mid.x + k, y: mid.y + radius })
+    path.quad_to(Point { x: mid.x - k, y: mid.y + radius }, Point { x: mid.x - radius, y: mid.y })
+    path.quad_to(Point { x: mid.x - radius, y: mid.y - k }, Point { x: mid.x - k, y: mid.y - radius })
+    path.quad_to(Point { x: mid.x + k, y: mid.y - radius }, Point { x: mid.x + radius, y: mid.y })
+    path.close()
+}
+
+// Line trim points used by ArrowItem (drawy getLineStart/getLineEnd)
+pub fn arrow_line_start(start: Point, end: Point) -> Point {
+    let arrow_length = fmin(ARROW_HEAD_MAX_WIDTH, dist(start, end) * 0.5)
+    let u = unit_vector(Point { x: end.x - start.x, y: end.y - start.y })
+    Point { x: u.x * arrow_length + start.x, y: u.y * arrow_length + start.y }
+}
+
+pub fn arrow_line_end(start: Point, end: Point) -> Point {
+    let arrow_length = fmin(ARROW_HEAD_MAX_WIDTH, dist(start, end) * 0.5)
+    let u = unit_vector(Point { x: start.x - end.x, y: start.y - end.y })
+    Point { x: u.x * arrow_length + end.x, y: u.y * arrow_length + end.y }
+}

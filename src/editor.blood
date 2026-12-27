@@ -1,0 +1,573 @@
+namespace qdraw
+
+@derive(Copy, std.Eq)
+pub enum Tool {
+    Select,
+    Hand,
+    Pen,
+    Eraser,
+    Line,
+    Arrow,
+    Box,
+    Oval,
+    Diamond,
+    Triangle,
+    Xbox,
+    Text,
+}
+
+@derive(Copy, std.Eq)
+pub enum Gesture {
+    Idle,
+    Pan,
+    Draw,
+    Move,
+    Resize,
+    Marquee,
+    Erase,
+}
+
+@derive(Copy, std.Eq)
+pub enum Prompt {
+    Closed,
+    Image,
+    Text,
+    Color,
+    Name,
+    ConfirmOpen,
+    ConfirmQuit,
+}
+
+pub const HEADER: f64 = 56.0
+pub const STATUS: f64 = 36.0
+pub const TOOL_PANEL: Rect = Rect { x: 16.0, y: 72.0, w: 140.0, h: 552.0 }
+pub const CANVAS_ORIGIN: Point = Point { x: 170.0, y: HEADER }
+
+pub struct Editor {
+    board: Board = Board {},
+    undo: Vec<Board> = [],
+    redo: Vec<Board> = [],
+    before: Option<Board> = .None,
+    selected: Vec<u64> = [],
+    tool: Tool = .Pen,
+    gesture: Gesture = .Idle,
+    active_button: u8 = 0,
+    draft: Option<Item> = .None,
+    first: Point = Point {},
+    last: Point = Point {},
+    mouse: Point = Point {},
+    text_at: Point = Point {},
+    text_target: Option<u64> = .None,
+    resize_from: Point = Point {},
+    resize_anchor: Point = Point {},
+    pressure: f64 = 0.5,
+    pen_input: bool = false,
+    maximized: bool = false,
+    width: f64 = 1120.0,
+    height: f64 = 760.0,
+    grid: bool = true,
+    color: Color = INK,
+    stroke: f64 = 3.0,
+    fill: bool = false,
+    style: StrokeStyle = .Solid,
+    prompt: Prompt = .Closed,
+    picker: Option<FilePicker> = .None,
+    pending_open: str = "",
+    input: str = "",
+    input_selected: bool = false,
+    file: str = "",
+    message: str = "",
+    dirty: bool = false,
+    space: bool = false,
+    running: bool = true,
+    clipboard: Vec<Item> = [],
+    images: ImageCache = ImageCache {},
+}
+
+pub fn Editor.canvas(s: Editor) -> Rect {
+    Rect { y: HEADER, w: s.width, h: s.height - HEADER - STATUS }
+}
+
+pub fn Editor.work_area(s: Editor) -> Rect {
+    let area = s.canvas()
+    Rect { x: CANVAS_ORIGIN.x, y: area.y, w: area.w - CANVAS_ORIGIN.x, h: area.h }
+}
+
+pub fn Editor.over_canvas(s: Editor, p: Point) -> bool {
+    s.canvas().contains(p) && !TOOL_PANEL.contains(p)
+}
+
+pub fn Editor.world(s: Editor, p: Point) -> Point {
+    let page = s.board.pages[s.board.active]
+    Point { x: (p.x - CANVAS_ORIGIN.x) / page.zoom + page.offset.x, y: (p.y - CANVAS_ORIGIN.y) / page.zoom + page.offset.y }
+}
+
+pub fn Editor.screen(s: Editor, p: Point) -> Point {
+    let page = s.board.pages[s.board.active]
+    Point { x: (p.x - page.offset.x) * page.zoom + CANVAS_ORIGIN.x, y: (p.y - page.offset.y) * page.zoom + CANVAS_ORIGIN.y }
+}
+
+priv fn delta(a: Point, b: Point) -> Point {
+    Point { x: a.x - b.x, y: a.y - b.y }
+}
+
+pub fn Editor.selection_bounds(s: Editor) -> Option<Rect> {
+    if s.selected.is_empty() { return .None }
+    let items = s.board.pages[s.board.active].items
+    let r = items[s.selected[0]].world_bounds()
+    for i in s.selected { r = r.united(items[i].world_bounds()) }
+    .Some(r)
+}
+
+pub fn Editor.snapshot(mut s: Editor) {
+    let old = s.board.clone()
+    remember(mut s, move old)
+}
+
+priv fn remember(mut s: Editor, move old: Board) {
+    if s.undo.len() >= 40 { let _ = try s.undo.remove(0) }
+    s.undo.push(move old)
+    s.redo.clear()
+    s.dirty = true
+}
+
+pub fn Editor.history(mut s: Editor, redo: bool) {
+    if s.gesture != .Idle { return }
+    let prev = if redo { try s.redo.pop() } else { try s.undo.pop() }
+    let .Ok(board) = prev else { return }
+    let old = std.mem.replace(mut s.board, move board)
+    if redo { s.undo.push(move old) } else { s.redo.push(move old) }
+    s.selected.clear()
+    s.dirty = true
+}
+
+pub fn Editor.change_tool(mut s: Editor, tool: Tool) {
+    s.tool = tool
+    if tool != .Select { s.selected.clear() }
+    s.message = ""
+}
+
+pub fn Editor.zoom_at(mut s: Editor, p: Point, factor: f64) {
+    let world = s.world(p)
+    let i = s.board.active
+    let zoom = std.num.clamp(s.board.pages[i].zoom * factor, 0.05, 32.0)
+    s.board.pages[i].zoom = zoom
+    s.board.pages[i].offset = Point { x: world.x - (p.x - CANVAS_ORIGIN.x) / zoom, y: world.y - (p.y - CANVAS_ORIGIN.y) / zoom }
+}
+
+pub fn Editor.focus_board(mut s: Editor) {
+    let i = s.board.active
+    let r = s.selection_bounds()
+    if r.is_none() {
+        let items = s.board.pages[i].items
+        if items.is_empty() {
+            s.board.pages[i].offset = Point {}
+            s.board.pages[i].zoom = 1.0
+            return
+        }
+        let bounds = items[0].world_bounds()
+        for item in items { bounds = bounds.united(item.world_bounds()) }
+        r = .Some(bounds)
+    }
+    let .Some(bounds) = r else { return }
+    let area = s.work_area()
+    let zoom = std.num.clamp(fmin((area.w - 80.0) / fmax(1.0, bounds.w), (area.h - 80.0) / fmax(1.0, bounds.h)), 0.05, 8.0)
+    s.board.pages[i].zoom = zoom
+    let center = bounds.center()
+    s.board.pages[i].offset = Point { x: center.x - area.w / (zoom * 2.0), y: center.y - area.h / (zoom * 2.0) }
+}
+
+priv fn hit(s: Editor, p: Point) -> Option<u64> {
+    let a = s.board.pages[s.board.active]
+    let tol = 5.0 / a.zoom
+    for j in 0..a.items.len() {
+        let i = a.items.len() - j - 1
+        let it = a.items[i]
+        if !it.locked && (it.contains_point(p) || it.intersects_rect(Rect { x: p.x - tol, y: p.y - tol, w: 2.0 * tol, h: 2.0 * tol })) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn remove_selected(mut s: Editor) {
+    let p = s.board.active
+    let count = s.board.pages[p].items.len()
+    for i in 0..count {
+        let j = count - i - 1
+        if s.selected.contains(j) && !s.board.pages[p].items[j].locked {
+            let _ = try s.board.pages[p].items.remove(j)
+        }
+    }
+    s.selected.clear()
+}
+
+pub fn Editor.delete(mut s: Editor) {
+    if s.selected.is_empty() { return }
+    s.snapshot()
+    remove_selected(mut s)
+}
+
+pub fn Editor.copy_selection(mut s: Editor, cut: bool) {
+    if s.selected.is_empty() { return }
+    s.clipboard.clear()
+    let items = s.board.pages[s.board.active].items
+    for i in 0..items.len() {
+        if s.selected.contains(i) { s.clipboard.push(items[i].clone()) }
+    }
+    if cut { s.delete() }
+}
+
+priv fn clear_id(mut item: Item) {
+    item.id = ""
+    for child in mut item.children { clear_id(mut child) }
+}
+
+pub fn Editor.paste(mut s: Editor) {
+    if s.clipboard.is_empty() { return }
+    s.snapshot()
+    s.selected.clear()
+    s.tool = .Select
+    let p = s.board.active
+    for it in s.clipboard {
+        let copy = it.clone()
+        clear_id(mut copy)
+        copy.translate(Point { x: 16.0, y: 16.0 })
+        s.selected.push(s.board.pages[p].items.len())
+        s.board.pages[p].items.push(move copy)
+    }
+}
+
+pub fn Editor.group(mut s: Editor, split: bool) {
+    if s.selected.is_empty() { return }
+    let p = s.board.active
+    if split {
+        let i = s.selected[0]
+        if s.selected.len() != 1 || s.board.pages[p].items[i].kind != .Group { return }
+        s.snapshot()
+        let .Ok(group) = try s.board.pages[p].items.remove(i) else { return }
+        let children = Item.ungroup(move group)
+        let at = i
+        s.selected.clear()
+        for child in move children {
+            let _ = try s.board.pages[p].items.insert(at, move child)
+            s.selected.push(at)
+            at += 1
+        }
+    } else {
+        if s.selected.len() < 2 { return }
+        s.snapshot()
+        let group = new_item(.Group)
+        let items = std.mem.take(mut s.board.pages[p].items)
+        let i: u64 = 0
+        for item in move items {
+            if s.selected.contains(i) && !item.locked { group.children.push(move item) }
+            else { s.board.pages[p].items.push(move item) }
+            i += 1
+        }
+        s.selected.clear()
+        s.selected.push(s.board.pages[p].items.len())
+        s.board.pages[p].items.push(move group)
+    }
+}
+
+pub fn Editor.layer(mut s: Editor, front: bool) {
+    if s.selected.is_empty() { return }
+    s.snapshot()
+    let p = s.board.active
+    let items = std.mem.take(mut s.board.pages[p].items)
+    let chosen: Vec<Item> = []
+    let rest: Vec<Item> = []
+    let i: u64 = 0
+    for item in move items {
+        if s.selected.contains(i) && !item.locked { chosen.push(move item) }
+        else { rest.push(move item) }
+        i += 1
+    }
+    s.selected.clear()
+    if front {
+        s.board.pages[p].items = move rest
+        for item in move chosen {
+            s.selected.push(s.board.pages[p].items.len())
+            s.board.pages[p].items.push(move item)
+        }
+    } else {
+        for item in move chosen {
+            s.selected.push(s.board.pages[p].items.len())
+            s.board.pages[p].items.push(move item)
+        }
+        for item in move rest { s.board.pages[p].items.push(move item) }
+    }
+}
+
+pub fn Editor.rotate_selection(mut s: Editor, angle: f64) {
+    let .Some(bounds) = s.selection_bounds() else { return }
+    s.snapshot()
+    let pivot = bounds.center()
+    let transform = Mat.translated(-pivot.x, -pivot.y).mul(Mat.rotated(angle)).mul(Mat.translated(pivot.x, pivot.y))
+    let p = s.board.active
+    for i in s.selected { s.board.pages[p].items[i].resize(transform) }
+}
+
+pub fn Editor.select_all(mut s: Editor) {
+    s.tool = .Select
+    s.selected.clear()
+    let items = s.board.pages[s.board.active].items
+    for i in 0..items.len() {
+        if !items[i].locked { s.selected.push(i) }
+    }
+}
+
+pub fn Editor.change_color(mut s: Editor, c: Color) {
+    s.color = c
+    if s.selected.is_empty() { return }
+    s.snapshot()
+    let p = s.board.active
+    for i in s.selected { s.board.pages[p].items[i].set_stroke_color(c) }
+}
+
+pub fn Editor.change_stroke(mut s: Editor, step: f64) {
+    s.stroke = std.num.clamp(s.stroke + step, 0.5, 64.0)
+    if s.selected.is_empty() { return }
+    s.snapshot()
+    let p = s.board.active
+    for i in s.selected { s.board.pages[p].items[i].set_stroke_width(s.stroke) }
+}
+
+pub fn Editor.change_style(mut s: Editor) {
+    s.style = match s.style { .Solid => .DashLine, .DashLine => .DotLine, .DotLine => .Solid }
+    if s.selected.is_empty() { return }
+    s.snapshot()
+    let p = s.board.active
+    for i in s.selected { s.board.pages[p].items[i].set_stroke_style(s.style) }
+}
+
+pub fn Editor.change_fill(mut s: Editor) {
+    s.fill = !s.fill
+    if s.selected.is_empty() { return }
+    s.snapshot()
+    let p = s.board.active
+    let style: BgStyle = if s.fill { .Solid } else { .None }
+    for i in s.selected {
+        s.board.pages[p].items[i].set_background_color(s.color.with_alpha(45))
+        s.board.pages[p].items[i].set_background_style(style)
+    }
+}
+
+priv fn erase_at(mut s: Editor, p: Point) {
+    let page = s.board.active
+    let radius = 8.0 / s.board.pages[page].zoom
+    let r = Rect { x: p.x - radius, y: p.y - radius, w: radius * 2.0, h: radius * 2.0 }
+    let count = s.board.pages[page].items.len()
+    for i in 0..count {
+        let j = count - 1 - i
+        let item = s.board.pages[page].items[j]
+        if !item.locked && item.intersects_rect(r) {
+            if s.before.is_none() { s.before = .Some(s.board.clone()) }
+            let _ = try s.board.pages[page].items.remove(j)
+        }
+    }
+}
+
+pub fn Editor.down(mut s: Editor, p: Point, button: u8, shift: bool, clicks: u8) {
+    if s.gesture != .Idle || !s.over_canvas(p) { return }
+    s.mouse = p
+    s.first = s.world(p)
+    s.last = p
+    s.active_button = button
+    if s.space || s.tool == .Hand || button == 2 || button == 3 {
+        s.gesture = .Pan
+        return
+    }
+    if button != 1 { return }
+    let world = s.first
+    if s.tool == .Select {
+        let page = s.board.active
+        if !shift && (s.selection_bounds() is .Some(r)) {
+            let edge = Point { x: r.right(), y: r.bottom() }
+            if dist(p, s.screen(edge)) <= 10.0 {
+                s.resize_anchor = Point { x: r.x, y: r.y }
+                s.resize_from = edge
+                s.gesture = .Resize
+                return
+            }
+        }
+        if hit(s, world) is .Some(i) {
+            if clicks >= 2 && s.board.pages[page].items[i].kind == .Text {
+                s.text_at = world
+                s.text_target = .Some(i)
+                s.input = s.board.pages[page].items[i].text.clone()
+                s.input_selected = false
+                s.prompt = .Text
+                return
+            }
+            if shift && s.selected.contains(i) {
+                let index: u64 = 0
+                while s.selected[index] != i { index += 1 }
+                let _ = try s.selected.remove(index)
+                return
+            }
+            if !s.selected.contains(i) {
+                if !shift { s.selected.clear() }
+                s.selected.push(i)
+            }
+            s.gesture = .Move
+            return
+        }
+        if !shift { s.selected.clear() }
+        s.gesture = .Marquee
+        return
+    }
+    if s.tool == .Text {
+        s.text_at = world
+        s.text_target = .None
+        s.input = ""
+        s.input_selected = false
+        s.prompt = .Text
+        return
+    }
+    if s.tool == .Eraser {
+        s.gesture = .Erase
+        erase_at(mut s, world)
+        return
+    }
+    let kind: ItemKind = match s.tool {
+        .Box => .Rectangle,
+        .Oval => .Ellipse,
+        .Line => .Line,
+        .Arrow => .Arrow,
+        .Diamond => .Diamond,
+        .Triangle => .Triangle,
+        .Xbox => .Xbox,
+        _ => .Freeform,
+    }
+    let item = if kind == .Freeform { new_freeform(world) } else { new_shape(kind, world) }
+    item.props.stroke_color = s.color
+    item.props.stroke_width = s.stroke
+    item.props.stroke_style = s.style
+    if s.fill {
+        item.props.background_color = s.color.with_alpha(45)
+        item.props.background_style = .Solid
+    }
+    if kind == .Freeform {
+        item.simulate_pressure = !s.pen_input
+        item.add_point(world, s.pressure)
+        item.finalize_stroke()
+    }
+    s.draft = .Some(move item)
+    s.gesture = .Draw
+}
+
+pub fn Editor.motion(mut s: Editor, p: Point, shift: bool) {
+    s.mouse = p
+    let page = s.board.active
+    let world = s.world(p)
+    let zoom = s.board.pages[page].zoom
+    let d = delta(p, s.last)
+    match s.gesture {
+        .Pan => {
+            s.board.pages[page].offset.x -= d.x / zoom
+            s.board.pages[page].offset.y -= d.y / zoom
+        }
+        .Draw => {
+            let pending = std.mem.take(mut s.draft)
+            if move pending is .Some(item) {
+                if item.kind == .Freeform {
+                    item.add_point(world, s.pressure)
+                    item.finalize_stroke()
+                } else if shift {
+                    let diff = delta(world, s.first)
+                    let v = if item.kind == .Line || item.kind == .Arrow { straight_line(diff) } else {
+                        let edge = fmax(diff.x.abs(), diff.y.abs())
+                        Point { x: if diff.x < 0.0 { -edge } else { edge }, y: if diff.y < 0.0 { -edge } else { edge } }
+                    }
+                    item.end = Point { x: s.first.x + v.x, y: s.first.y + v.y }
+                } else {
+                    item.end = world
+                }
+                s.draft = .Some(move item)
+            }
+        }
+        .Move => {
+            if d.x != 0.0 || d.y != 0.0 {
+                if s.before.is_none() { s.before = .Some(s.board.clone()) }
+                let offset = Point { x: d.x / zoom, y: d.y / zoom }
+                for i in s.selected { s.board.pages[page].items[i].translate(offset) }
+            }
+        }
+        .Resize => {
+            let a = s.resize_anchor
+            let previous = delta(s.resize_from, a)
+            let current = delta(world, a)
+            if previous.x > 0.001 && previous.y > 0.001 {
+                let sx = fmax(1.0 / zoom, current.x) / previous.x
+                let sy = if shift { sx } else { fmax(1.0 / zoom, current.y) / previous.y }
+                if sx != 1.0 || sy != 1.0 {
+                    if s.before.is_none() { s.before = .Some(s.board.clone()) }
+                    let op = Mat.translated(-a.x, -a.y).mul(Mat.scaled(sx, sy)).mul(Mat.translated(a.x, a.y))
+                    for i in s.selected { s.board.pages[page].items[i].resize(op) }
+                    s.resize_from = Point { x: a.x + previous.x * sx, y: a.y + previous.y * sy }
+                }
+            }
+        }
+        .Erase => {
+            let steps = std.num.clamp((dist(p, s.last) / 5.0).ceil(), 1.0, 512.0).to_u64()
+            let from = s.world(s.last)
+            for i in 1..=steps { erase_at(mut s, lerp(from, world, i.to_f64() / steps.to_f64())) }
+        }
+        _ => {}
+    }
+    s.last = p
+}
+
+pub fn Editor.up(mut s: Editor, p: Point, button: u8, shift: bool) {
+    if s.gesture == .Idle || button != s.active_button { return }
+    s.motion(p, shift)
+    let page = s.board.active
+    if s.gesture == .Draw {
+        let d = std.mem.take(mut s.draft)
+        if move d is .Some(item) {
+            if item.kind == .Freeform || dist(item.start, item.end) > 1.0 / s.board.pages[page].zoom {
+                s.snapshot()
+                s.board.pages[page].items.push(move item)
+            }
+        }
+    }
+    if s.gesture == .Marquee {
+        let scope = Rect.from_points(s.first, s.world(p))
+        let items = s.board.pages[page].items
+        for i in 0..items.len() {
+            if !items[i].locked && !scope.is_empty() && items[i].intersects_rect(scope) && !s.selected.contains(i) {
+                s.selected.push(i)
+            }
+        }
+    }
+    let before = std.mem.take(mut s.before)
+    if move before is .Some(old) { remember(mut s, move old) }
+    s.gesture = .Idle
+    s.active_button = 0
+}
+
+pub fn Editor.cancel_gesture(mut s: Editor) {
+    let before = std.mem.take(mut s.before)
+    if move before is .Some(board) { s.board = move board }
+    s.gesture = .Idle
+    s.active_button = 0
+    s.draft = .None
+}
+
+pub fn Editor.page_step(mut s: Editor, next: bool) {
+    if s.gesture != .Idle { return }
+    let i = s.board.active
+    if next && i + 1 < s.board.pages.len() { s.board.active = i + 1 }
+    if !next && i > 0 { s.board.active = i - 1 }
+    s.selected.clear()
+}
+
+pub fn Editor.add_page(mut s: Editor) {
+    s.snapshot()
+    let n = s.board.pages.len() + 1
+    s.board.pages.push(Page { name: "Page $n" })
+    s.board.active = n - 1
+    s.selected.clear()
+}

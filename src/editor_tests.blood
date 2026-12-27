@@ -1,0 +1,70 @@
+namespace qdraw
+
+test "draw, select, move, undo and redo a rectangle" {
+    let editor = Editor {}
+    editor.change_tool(.Box)
+    editor.down(Point { x: 200.0, y: 120.0 }, 1, false, 1)
+    editor.up(Point { x: 350.0, y: 210.0 }, 1, false)
+    assert editor.board.pages[0].items.len() == 1
+    assert editor.board.pages[0].items[0].kind == .Rectangle
+
+    editor.change_tool(.Select)
+    editor.down(Point { x: 275.0, y: 120.0 }, 1, false, 1)
+    editor.up(Point { x: 300.0, y: 155.0 }, 1, false)
+    assert editor.selected.len() == 1
+    assert editor.board.pages[0].items[0].transform.dx == 25.0
+    assert editor.board.pages[0].items[0].transform.dy == 35.0
+    editor.history(false)
+    assert editor.board.pages[0].items[0].transform.dx == 0.0
+    editor.history(true)
+    assert editor.board.pages[0].items[0].transform.dx == 25.0
+}
+
+test "grouping and ungrouping preserve positions and stacking" {
+    let editor = Editor {}
+    editor.board.pages[0].items.push(new_text(Point { x: 4.0, y: 6.0 }, "first"))
+    editor.board.pages[0].items.push(new_text(Point { x: 5.0, y: 7.0 }, "second"))
+    editor.select_all()
+    editor.group(false)
+    assert editor.board.pages[0].items.len() == 1
+    assert editor.board.pages[0].items[0].children.len() == 2
+    editor.board.pages[0].items[0].translate(Point { x: 12.0, y: 14.0 })
+    editor.group(true)
+    assert editor.board.pages[0].items[0].text == "first"
+    assert editor.board.pages[0].items[1].text == "second"
+    assert editor.board.pages[0].items[0].transform.dx == 12.0
+}
+
+test "zoom is anchored at the pointer" {
+    let editor = Editor {}
+    let p = Point { x: 500.0, y: 220.0 }
+    let before = editor.world(p)
+    editor.zoom_at(p, 2.0)
+    assert editor.world(p) == before
+}
+
+test "erasing is undoable across the whole gesture" {
+    let editor = Editor {}
+    let first = new_shape(.Line, Point { x: 60.0, y: 80.0 })
+    first.end = Point { x: 240.0, y: 80.0 }
+    editor.board.pages[0].items.push(move first)
+    editor.change_tool(.Eraser)
+    editor.down(editor.screen(Point { x: 84.0, y: 60.0 }), 1, false, 1)
+    editor.up(editor.screen(Point { x: 84.0, y: 109.0 }), 1, false)
+    assert editor.board.pages[0].items.is_empty()
+    editor.history(false)
+    assert editor.board.pages[0].items.len() == 1
+}
+
+test "floating panel blocks drawing while the canvas extends around it" {
+    let editor = Editor {}
+    let panel = TOOL_PANEL.center()
+    editor.down(panel, 1, false, 1)
+    assert editor.gesture == .Idle
+
+    let gutter = Point { x: TOOL_PANEL.x / 2.0, y: panel.y }
+    editor.down(gutter, 1, false, 1)
+    assert editor.gesture == .Draw
+    editor.up(Point { x: gutter.x, y: gutter.y + 30.0 }, 1, false)
+    assert editor.board.pages[0].items.len() == 1
+}

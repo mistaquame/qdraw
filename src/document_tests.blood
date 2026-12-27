@@ -1,0 +1,37 @@
+namespace qdraw
+
+test "qDraw board round trip keeps pages, drawing properties and pressure" {
+    let board = Board {}
+    let page = Page { name: "Notes", offset: Point { x: 10.0, y: -15.0 }, zoom: 2.0 }
+    let group = new_item(.Group)
+    group.children.push(new_text(Point {}, "Hello\nworld"))
+    let stroke = new_freeform(Point { x: -30.0, y: 13.0 })
+    stroke.props.stroke_color = Color.rgb(10, 20, 40)
+    stroke.add_point(Point { x: -20.0, y: 13.0 }, 0.9)
+    stroke.add_point(Point { x: 12.0, y: 15.0 }, 0.4)
+    stroke.finalize_stroke()
+    group.children.push(move stroke)
+    page.items.push(move group)
+    board.pages.push(move page)
+    board.active = 1
+
+    let copy = decode_board(encode_board(board))?
+    assert copy.active == 1
+    assert copy.pages.len() == 2
+    assert copy.pages[1].name == "Notes"
+    assert copy.pages[1].offset == Point { x: 10.0, y: -15.0 }
+    assert copy.pages[1].zoom == 2.0
+    assert copy.pages[1].items[0].children[0].text == "Hello\nworld"
+    let restored = copy.pages[1].items[0].children[1]
+    assert restored.points.len() == 3
+    assert restored.pressures[1] == 0.9
+    assert restored.props.stroke_color == Color.rgb(10, 20, 40)
+    assert !restored.path.is_empty()
+}
+
+test "unsupported versions and invalid active pages are rejected" {
+    let version: Option<Board> = try decode_board("{\"version\":2,\"active\":0,\"pages\":[]}")
+    let empty: Option<Board> = try decode_board("{\"version\":1,\"active\":0,\"pages\":[]}")
+    assert version.is_none()
+    assert empty.is_none()
+}

@@ -1,0 +1,142 @@
+namespace qdraw
+
+pub struct Page {
+    name: str = "Page 1",
+    offset: Point = Point {},
+    zoom: f64 = 1.0,
+    items: Vec<Item> = [],
+}
+
+pub struct Board {
+    pages: Vec<Page> = [Page {}],
+    active: u64 = 0,
+}
+
+@derive(Copy)
+pub enum BoardError {
+    Unsupported,
+    Invalid,
+}
+
+@derive(std.Json)
+priv struct FileItem {
+    kind: ItemKind,
+    props: Props = Props {},
+    transform: Mat = Mat {},
+    locked: bool = false,
+    start: Point = Point {},
+    end: Point = Point {},
+    @std.Json(omit_empty) points: Vec<Point> = [],
+    @std.Json(omit_empty) pressures: Vec<f64> = [],
+    simulate_pressure: bool = false,
+    @std.Json(omit_empty) text: str = "",
+    wrap_width: f64 = 0.0,
+    @std.Json(omit_empty) image_data: str = "",
+    @std.Json(omit_empty) children: Vec<FileItem> = [],
+}
+
+@derive(std.Json)
+priv struct FilePage {
+    name: str,
+    offset: Point,
+    zoom: f64,
+    items: Vec<FileItem>,
+}
+
+@derive(std.Json)
+priv struct FileBoard {
+    version: u64,
+    active: u64,
+    pages: Vec<FilePage>,
+}
+
+priv fn finite_point(p: Point) -> bool {
+    std.f64.is_finite(p.x) && std.f64.is_finite(p.y) && p.x.abs() <= 1e12 && p.y.abs() <= 1e12
+}
+
+priv fn decode_item(file: FileItem) -> Item fails { BoardError } {
+    let m = file.transform
+    let limits = [m.m11, m.m12, m.m21, m.m22, m.dx, m.dy, file.props.stroke_width, file.props.font_size, file.wrap_width]
+    for v in limits {
+        if !std.f64.is_finite(v) || v.abs() > 1e12 { fail .Invalid }
+    }
+    if !finite_point(file.start) || !finite_point(file.end) { fail .Invalid }
+    if file.points.len() != file.pressures.len() { fail .Invalid }
+    for p in file.points {
+        if !finite_point(p) { fail .Invalid }
+    }
+    for pressure in file.pressures {
+        if !std.f64.is_finite(pressure) || pressure < 0.0 || pressure > 1.0 { fail .Invalid }
+    }
+    let item = Item {
+        kind: file.kind,
+        props: file.props.clone(),
+        transform: m,
+        locked: file.locked,
+        start: file.start,
+        end: file.end,
+        points: file.points.clone(),
+        pressures: file.pressures.clone(),
+        simulate_pressure: file.simulate_pressure,
+        text: file.text.clone(),
+        wrap_width: file.wrap_width,
+        image_data: file.image_data.clone(),
+    }
+    item.props.stroke_width = std.num.clamp(item.props.stroke_width, 0.1, 2000.0)
+    item.props.font_size = std.num.clamp(item.props.font_size, 1.0, 1000.0)
+    for child in file.children { item.children.push(decode_item(child)?) }
+    if item.kind == .Freeform { item.finalize_stroke() }
+    if item.kind == .Text { item.update_text_bounds() }
+    item
+}
+
+pub fn decode_board(bytes: [u8]) -> Board fails { BoardError, std.json.Bad } {
+    let f = std.json.decode_bytes<FileBoard>(bytes)?
+    if f.version != 1 { fail .Unsupported }
+    if f.pages.is_empty() || f.active >= f.pages.len() { fail .Invalid }
+    let result = Board { pages: [], active: f.active }
+    for p in f.pages {
+        if !finite_point(p.offset) || !std.f64.is_finite(p.zoom) { fail .Invalid }
+        let page = Page { name: p.name.clone(), offset: p.offset, zoom: std.num.clamp(p.zoom, 0.05, 32.0) }
+        for item in p.items { page.items.push(decode_item(item)?) }
+        result.pages.push(move page)
+    }
+    result
+}
+
+priv fn encode_item(item: Item) -> FileItem {
+    let result = FileItem {
+        kind: item.kind,
+        props: item.props.clone(),
+        transform: item.transform,
+        locked: item.locked,
+        start: item.start,
+        end: item.end,
+        points: item.points.clone(),
+        pressures: item.pressures.clone(),
+        simulate_pressure: item.simulate_pressure,
+        text: item.text.clone(),
+        wrap_width: item.wrap_width,
+        image_data: item.image_data.clone(),
+    }
+    for child in item.children { result.children.push(encode_item(child)) }
+    result
+}
+
+pub fn encode_board(board: Board) -> str {
+    let file = FileBoard { version: 1, active: board.active, pages: [] }
+    for p in board.pages {
+        let page = FilePage { name: p.name.clone(), offset: p.offset, zoom: p.zoom, items: [] }
+        for item in p.items { page.items.push(encode_item(item)) }
+        file.pages.push(move page)
+    }
+    std.json.encode(file)
+}
+
+pub fn open_board(path: str) -> Board needs { std.sys.Fs } fails { BoardError, std.json.Bad, std.sys.IoError } {
+    decode_board(std.sys.Fs.read(path)?)?
+}
+
+pub fn save_board(board: Board, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, encode_board(board))?
+}

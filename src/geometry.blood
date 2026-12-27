@@ -1,0 +1,237 @@
+// Copyright (c) 2026 qDraw contributors. GPL-3.0-or-later.
+// Core geometry: points, rects, affine transforms (ported from drawy's math utils).
+namespace qdraw
+
+@derive(Copy, std.Eq, std.Json)
+pub struct Point {
+    x: f64 = 0.0,
+    y: f64 = 0.0,
+}
+
+@derive(Copy, std.Eq)
+pub struct Rect {
+    x: f64 = 0.0,
+    y: f64 = 0.0,
+    w: f64 = 0.0,
+    h: f64 = 0.0,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub struct Color {
+    r: u8 = 0,
+    g: u8 = 0,
+    b: u8 = 0,
+    a: u8 = 255,
+}
+
+// Affine 2D transform, Qt layout: x' = m11*x + m21*y + dx ; y' = m12*x + m22*y + dy
+@derive(Copy, std.Json)
+pub struct Mat {
+    m11: f64 = 1.0,
+    m12: f64 = 0.0,
+    m21: f64 = 0.0,
+    m22: f64 = 1.0,
+    dx: f64 = 0.0,
+    dy: f64 = 0.0,
+}
+
+pub fn empty_rect() -> Rect { Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+pub fn fmin(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+pub fn fmax(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+pub fn Mat.identity() -> Mat { Mat {} }
+
+pub fn Mat.map(m: Mat, p: Point) -> Point {
+    Point { x: m.m11 * p.x + m.m21 * p.y + m.dx, y: m.m12 * p.x + m.m22 * p.y + m.dy }
+}
+
+// this * other (apply this, then other) matches QTransform multiplication order used by drawy.
+pub fn Mat.mul(a: Mat, b: Mat) -> Mat {
+    Mat {
+        m11: b.m11 * a.m11 + b.m21 * a.m12,
+        m12: b.m12 * a.m11 + b.m22 * a.m12,
+        m21: b.m11 * a.m21 + b.m21 * a.m22,
+        m22: b.m12 * a.m21 + b.m22 * a.m22,
+        dx: b.m11 * a.dx + b.m21 * a.dy + b.dx,
+        dy: b.m12 * a.dx + b.m22 * a.dy + b.dy,
+    }
+}
+
+pub fn Mat.translated(tx: f64, ty: f64) -> Mat { Mat { dx: tx, dy: ty } }
+
+pub fn Mat.rotated(deg: f64) -> Mat {
+    let r = deg * (3.141592653589793 / 180.0)
+    let c = r.cos()
+    let s = r.sin()
+    Mat { m11: c, m12: s, m21: -s, m22: c }
+}
+
+pub fn Mat.scaled(sx: f64, sy: f64) -> Mat { Mat { m11: sx, m22: sy } }
+
+pub fn Mat.create_scale(sx: f64, sy: f64) -> Mat { Mat.scaled(sx, sy) }
+
+pub fn Mat.inverse(m: Mat) -> Mat {
+    let det = m.m11 * m.m22 - m.m12 * m.m21
+    if det.abs() < 1e-18 {
+        return Mat.identity()
+    }
+    let i11 = m.m22 / det
+    let i12 = -m.m12 / det
+    let i21 = -m.m21 / det
+    let i22 = m.m11 / det
+    Mat {
+        m11: i11,
+        m12: i12,
+        m21: i21,
+        m22: i22,
+        dx: -(i11 * m.dx + i21 * m.dy),
+        dy: -(i12 * m.dx + i22 * m.dy),
+    }
+}
+
+pub fn Mat.map_rect(m: Mat, r: Rect) -> Rect {
+    let p1 = m.map(Point { x: r.x, y: r.y })
+    let p2 = m.map(Point { x: r.x + r.w, y: r.y })
+    let p3 = m.map(Point { x: r.x + r.w, y: r.y + r.h })
+    let p4 = m.map(Point { x: r.x, y: r.y + r.h })
+    let minx = fmin(fmin(fmin(p1.x, p2.x), fmin(p3.x, p4.x)), 1e300)
+    let maxx = fmax(fmax(fmax(p1.x, p2.x), fmax(p3.x, p4.x)), -1e300)
+    let miny = fmin(fmin(fmin(p1.y, p2.y), fmin(p3.y, p4.y)), 1e300)
+    let maxy = fmax(fmax(fmax(p1.y, p2.y), fmax(p3.y, p4.y)), -1e300)
+    Rect { x: minx, y: miny, w: maxx - minx, h: maxy - miny }
+}
+
+// Extracts scale from a transform and normalizes its rotation/shear (drawy Math::extractScale)
+pub fn Mat.extract_scale(m: Mat) -> (f64, f64) {
+    let sx = (m.m11 * m.m11 + m.m12 * m.m12).sqrt()
+    let sy = (m.m21 * m.m21 + m.m22 * m.m22).sqrt()
+    (sx, sy)
+}
+
+pub fn Rect.normalized(r: Rect) -> Rect {
+    let x = if r.w < 0.0 { r.x + r.w } else { r.x }
+    let y = if r.h < 0.0 { r.y + r.h } else { r.y }
+    Rect { x: x, y: y, w: r.w.abs(), h: r.h.abs() }
+}
+
+pub fn Rect.from_points(a: Point, b: Point) -> Rect {
+    Rect { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }.normalized()
+}
+
+pub fn Rect.center(r: Rect) -> Point { Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 } }
+
+pub fn Rect.left(r: Rect) -> f64 { r.x }
+pub fn Rect.top(r: Rect) -> f64 { r.y }
+pub fn Rect.right(r: Rect) -> f64 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f64 { r.y + r.h }
+
+pub fn Rect.contains(r: Rect, p: Point) -> bool {
+    p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h
+}
+
+pub fn Rect.intersects(r: Rect, o: Rect) -> bool {
+    r.x < o.x + o.w && o.x < r.x + r.w && r.y < o.y + o.h && o.y < r.y + r.h
+}
+
+pub fn Rect.united(r: Rect, o: Rect) -> Rect {
+    let x1 = fmin(r.x, o.x)
+    let y1 = fmin(r.y, o.y)
+    let x2 = fmax(r.x + r.w, o.x + o.w)
+    let y2 = fmax(r.y + r.h, o.y + o.h)
+    Rect { x: x1, y: y1, w: x2 - x1, h: y2 - y1 }
+}
+
+pub fn Rect.adjust(r: Rect, dx: f64, dy: f64) -> Rect {
+    Rect { x: r.x - dx, y: r.y - dy, w: r.w + 2.0 * dx, h: r.h + 2.0 * dy }
+}
+
+pub fn Rect.is_empty(r: Rect) -> bool { r.w <= 0.0 || r.h <= 0.0 }
+
+pub fn dist(a: Point, b: Point) -> f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    (dx * dx + dy * dy).sqrt()
+}
+
+pub fn unit_vector(v: Point) -> Point {
+    let len = (v.x * v.x + v.y * v.y).sqrt()
+    if len == 0.0 { return v }
+    Point { x: v.x / len, y: v.y / len }
+}
+
+pub fn rotate_vector(v: Point, angle: f64) -> Point {
+    let c = angle.cos()
+    let s = angle.sin()
+    Point { x: v.x * c - v.y * s, y: v.x * s + v.y * c }
+}
+
+pub fn dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y }
+
+pub fn perp(v: Point) -> Point { unit_vector(Point { x: -v.y, y: v.x }) }
+
+pub fn lerp(a: Point, b: Point, t: f64) -> Point {
+    Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+}
+
+// Copied from Krita, with modifications (drawy LineItem::setEndWithShift)
+pub fn straight_line(vector: Point) -> Point {
+    let angle = vector.y.atan2(vector.x)
+    if angle < 0.0 {
+        angle += 2.0 * 3.141592653589793
+    }
+    let step = (2.0 * 3.141592653589793) / 24.0
+    let index = ((angle / step) + 0.5).floor()
+    let constrained = index * step
+    let len = (vector.x * vector.x + vector.y * vector.y).sqrt()
+    Point { x: len * constrained.cos(), y: len * constrained.sin() }
+}
+
+// --- Color helpers -------------------------------------------------------
+
+pub fn Color.rgb(r: u8, g: u8, b: u8) -> Color { Color { r: r, g: g, b: b, a: 255 } }
+
+pub fn Color.with_alpha(c: Color, a: u8) -> Color { Color { r: c.r, g: c.g, b: c.b, a: a } }
+
+fn hex_nibble(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { c - '0' }
+    else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+    else if c >= 'A' && c <= 'F' { c - 'A' + 10 }
+    else { 0 }
+}
+
+fn push_hex2(mut s: str, v: u8) {
+    let digits = "0123456789abcdef"
+    let hi = ((v >> 4) & 15).to_u64()
+    let lo = (v & 15).to_u64()
+    s.push(digits[hi..hi + 1])
+    s.push(digits[lo..lo + 1])
+}
+
+pub fn Color.hex(c: Color) -> str {
+    let s = "#"
+    push_hex2(mut s, c.r)
+    push_hex2(mut s, c.g)
+    push_hex2(mut s, c.b)
+    s
+}
+
+pub fn Color.eq_rgba(a: Color, b: Color) -> bool {
+    a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+pub fn parse_hex_color(s: str) -> Color {
+    // accepts "#rrggbb" / "#aarrggbb"
+    let hex = if s.starts_with("#") { s[1..s.len()] } else { s }
+    let n = hex.len()
+    if n == 6 || n == 8 {
+        let off: u64 = if n == 8 { 2 } else { 0 }
+        let bytes = std.bytes.of_str(hex)
+        let r = hex_nibble(bytes[off]) * 16 + hex_nibble(bytes[off + 1])
+        let g = hex_nibble(bytes[off + 2]) * 16 + hex_nibble(bytes[off + 3])
+        let b = hex_nibble(bytes[off + 4]) * 16 + hex_nibble(bytes[off + 5])
+        let a = if n == 8 { hex_nibble(bytes[0]) * 16 + hex_nibble(bytes[1]) } else { 255 }
+        return Color { r: r, g: g, b: b, a: a }
+    }
+    Color { r: 0, g: 0, b: 0, a: 255 }
+}
