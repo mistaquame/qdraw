@@ -459,6 +459,31 @@ priv fn handle_event(mut s: Editor, win: std.ffi.MutPtr<u8>, ev: NativeEvent) ->
     true
 }
 
+priv fn set_window_icon(win: std.ffi.MutPtr<u8>) needs { Desktop, std.Unsafe } {
+    let bytes = try std.enc.base64_decode_vec(ICON_PNG, .Standard)
+    let .Ok(raw) = bytes else { return }
+    let decoded = try image.decode(raw, image.Caps { max_pixels: 1_000_000 })
+    let .Ok(pic) = decoded else { return }
+    let .Some(surface) = Desktop.create_surface(pic.w.to_i32(), pic.h.to_i32(), 0x16362004) else { return }
+    let _ = Desktop.lock_surface(surface)
+    let info = std.ffi.MutPtr<NativeSurface>.from_raw(surface.raw()).read()
+    let pixels = info.pixels
+    let stride = info.pitch.to_u64()
+    for y in 0..pic.h.to_u64() {
+        for x in 0..pic.w.to_u64() {
+            let a = (y * pic.w.to_u64() + x) * 4
+            let out = y * stride + x * 4
+            pixels.write_at(out, pic.pixels[a + 2])
+            pixels.write_at(out + 1, pic.pixels[a + 1])
+            pixels.write_at(out + 2, pic.pixels[a])
+            pixels.write_at(out + 3, pic.pixels[a + 3])
+        }
+    }
+    Desktop.unlock_surface(surface)
+    let _ = Desktop.set_icon(win, surface)
+    Desktop.destroy_surface(surface)
+}
+
 priv struct Frame {
     surface: std.ffi.MutPtr<u8>,
     texture: std.ffi.MutPtr<u8>,
@@ -536,8 +561,8 @@ priv fn app(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, Desktop, Cairo
         return 1
     }
     defer Desktop.close(win)
-    let _ = Desktop.min_size(win, 860, 680)
     let _ = Desktop.set_hit_test(win, Desktop.hit_test_callback(), .None)
+    set_window_icon(win)
     let renderer_name: Option<std.ffi.CStr> = if linux { .Some(c"software") } else { .None }
     let .Some(renderer) = Desktop.renderer(win, renderer_name) else {
         let details = Desktop.error().to_str() ?? ""

@@ -21,6 +21,19 @@ pub struct NativeEvent {
 
 @repr(C)
 @derive(Copy)
+pub struct NativeSurface {
+    flags: u32,
+    format: u32,
+    w: i32,
+    h: i32,
+    pitch: i32,
+    pixels: std.ffi.MutPtr<u8>,
+    refcount: i32,
+    reserved: std.ffi.MutPtr<u8>,
+}
+
+@repr(C)
+@derive(Copy)
 pub struct CairoMatrix {
     xx: f64,
     yx: f64,
@@ -54,6 +67,11 @@ pub extern service Desktop {
     fn minimize(win: std.ffi.MutPtr<u8>) -> bool = "SDL_MinimizeWindow"
     fn maximize(win: std.ffi.MutPtr<u8>) -> bool = "SDL_MaximizeWindow"
     fn restore(win: std.ffi.MutPtr<u8>) -> bool = "SDL_RestoreWindow"
+    fn create_surface(w: i32, h: i32, format: u32) -> Option<std.ffi.MutPtr<u8>> = "SDL_CreateSurface"
+    fn lock_surface(surface: std.ffi.MutPtr<u8>) -> bool = "SDL_LockSurface"
+    fn unlock_surface(surface: std.ffi.MutPtr<u8>) = "SDL_UnlockSurface"
+    fn destroy_surface(surface: std.ffi.MutPtr<u8>) = "SDL_DestroySurface"
+    fn set_icon(win: std.ffi.MutPtr<u8>, surface: std.ffi.MutPtr<u8>) -> bool = "SDL_SetWindowIcon"
     fn set_hit_test(win: std.ffi.MutPtr<u8>,
         callback: std.ffi.CFn<fn(std.ffi.MutPtr<u8>, NativePoint, Option<std.ffi.MutPtr<u8>>) -> i32>,
         data: Option<std.ffi.MutPtr<u8>>) -> bool = "SDL_SetWindowHitTest"

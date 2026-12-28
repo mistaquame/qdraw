@@ -37,15 +37,9 @@ Icon=qdraw
 Categories=Graphics;
 Terminal=false
 EOF
-cat > qdraw.svg <<'EOF'
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect x="12" y="12" width="232" height="232" rx="48" fill="#25252d"/>
-  <path d="M66 158c21 20 45 12 57-10s10-44 27-60c10-9 24-12 40-6" fill="none" stroke="#fff4e8" stroke-linecap="round" stroke-width="16"/>
-  <circle cx="190" cy="82" r="13" fill="#edae77"/>
-</svg>
-EOF
+cp "$root/assets/qdraw.svg" qdraw.svg
+cp "$root/assets/qdraw.png" qdraw.png
 desktop-file-validate qdraw.desktop
-rsvg-convert qdraw.svg -o qdraw.png
 
 # linuxdeploy's bundled strip predates the ELF RELR sections produced on Ubuntu 24.04.
 NO_STRIP=1 ./linuxdeploy.AppImage --appimage-extract-and-run --appdir qDraw.AppDir \

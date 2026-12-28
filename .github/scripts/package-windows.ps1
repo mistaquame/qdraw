@@ -52,6 +52,40 @@ try {
         throw 'qdraw.exe is missing the GUI subsystem flag'
     }
 
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PeIcon {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern IntPtr BeginUpdateResource(string fileName, bool deleteExisting);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool UpdateResource(IntPtr hUpdate, IntPtr type, IntPtr name, ushort lang, byte[] data, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool EndUpdateResource(IntPtr hUpdate, bool discard);
+}
+'@
+    $ico = [IO.File]::ReadAllBytes((Join-Path $PWD 'assets/qdraw.ico'))
+    $count = [BitConverter]::ToUInt16($ico, 4)
+    $handle = [PeIcon]::BeginUpdateResource($exe, $false)
+    if ($handle -eq [IntPtr]::Zero) { throw 'Could not open qdraw.exe to add the icon' }
+    $group = New-Object System.Collections.Generic.List[byte]
+    $group.AddRange([byte[]](0, 0, 1, 0))
+    $group.AddRange([BitConverter]::GetBytes([uint16]$count))
+    for ($i = 0; $i -lt $count; $i++) {
+        $entry = 6 + 16 * $i
+        $size = [BitConverter]::ToUInt32($ico, $entry + 8)
+        $offset = [BitConverter]::ToUInt32($ico, $entry + 12)
+        $image = New-Object byte[] $size
+        [Array]::Copy($ico, $offset, $image, 0, $size)
+        $id = [uint16]($i + 1)
+        if (![PeIcon]::UpdateResource($handle, [IntPtr]3, [IntPtr]$id, 0, $image, $size)) { throw "Could not write icon image $id" }
+        $group.AddRange($ico[$entry..($entry + 11)])
+        $group.AddRange([BitConverter]::GetBytes($id))
+    }
+    $groupBytes = $group.ToArray()
+    if (![PeIcon]::UpdateResource($handle, [IntPtr]14, [IntPtr]1, 0, $groupBytes, [uint32]$groupBytes.Length)) { throw 'Could not write the icon group' }
+    if (![PeIcon]::EndUpdateResource($handle, $false)) { throw 'Could not finish adding the icon to qdraw.exe' }
+
     $crt = (Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter 'Microsoft.VC*.CRT' |
         Sort-Object Name -Descending | Select-Object -First 1).FullName
     $pending = [System.Collections.Generic.Queue[string]]::new()
