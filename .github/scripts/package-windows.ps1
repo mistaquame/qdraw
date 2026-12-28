@@ -114,6 +114,11 @@ public static class PeIcon {
     rc.exe /nologo "/fo$work/icon.res" "$work/icon.rc"
     cl.exe /nologo /O1 /MD /D_CRT_SECURE_NO_WARNINGS "/FI$work/tag.h" "/Fo$work/launcher.obj" `
         "/Fe$stage/qdraw.exe" updater/windows.c "$work/icon.res" wininet.lib crypt32.lib user32.lib /link /SUBSYSTEM:WINDOWS
+    python -m venv "$work/online-env"
+    $python = Join-Path $work.FullName 'online-env/Scripts/python.exe'
+    & $python -m pip install -r online/requirements.txt 'pyinstaller>=6.15,<7'
+    & $python online/build_helper.py --dest "$stage/online"
+    & "$stage/online/qdraw-online/qdraw-online.exe" --help
     Copy-Item -LiteralPath LICENSE -Destination $stage.FullName
     $licenses = New-Item -ItemType Directory (Join-Path $stage.FullName 'licenses')
     foreach ($port in @('brotli','bzip2','cairo','expat','fontconfig','freetype','libpng','pixman','sdl3','zlib')) {
@@ -122,7 +127,7 @@ public static class PeIcon {
     $setup = Join-Path $output.FullName 'qDraw-Setup.exe'
     & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" /V2 "/DOUTPUT=$setup" "/DPAYLOAD=$stage" `
         "/DVERSION=$($Tag.Substring(1))" updater/windows.nsi
-    if ((Get-Item $setup).Length -ge 16MB) { throw 'Installer exceeds updater download limit' }
+    if ((Get-Item $setup).Length -ge 48MB) { throw 'Installer exceeds updater download limit' }
     $digest = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content "$output/windows.txt" "$Tag $digest" -Encoding ASCII
 

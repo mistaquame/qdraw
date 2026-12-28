@@ -1,0 +1,363 @@
+namespace qdraw
+
+priv const MAX_BOARD_BYTES: u64 = 16 * 1024 * 1024
+priv const HEADER_BYTES: u64 = 21
+priv const SNAPSHOT: u8 = 1
+priv const ACCEPTED: u8 = 2
+priv const CONFLICT: u8 = 3
+priv const PROPOSE: u8 = 4
+
+pub struct Peer {
+    // Owned socket descriptor, closed by Session.close or when the peer leaves.
+    socket: i32,
+    rx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    written: u64 = 0,
+    sent_revision: u64 = 0,
+}
+
+pub struct Session {
+    listener: i32 = -1,
+    peers: Vec<Peer> = [],
+    revision: u64 = 0,
+    observed: u64 = 0,
+    pending: bool = false,
+    base: Board = Board {},
+    shared: str = "",
+}
+
+priv struct Packet {
+    kind: u8,
+    revision: u64,
+    board: Board,
+}
+
+priv fn number(bytes: [u8], start: u64, count: u64) -> u64 {
+    let n: u64 = 0
+    for i in start..start + count { n = (n << 8) | bytes[i].to_u64() }
+    n
+}
+
+priv fn queue(mut p: Peer, kind: u8, rev: u64, board: str) {
+    p.tx.clear()
+    p.written = 0
+    p.tx.push_str("QDRAWMP1")
+    p.tx.push_byte(kind)
+    p.tx.push_u64_be(rev)
+    p.tx.push_u32_be(board.len().to_u32())
+    p.tx.push_str(board)
+}
+
+priv fn flush(mut p: Peer) -> bool needs { std.sys.Net } {
+    if p.tx.is_empty() { return true }
+    let fd = std.os.from_raw(p.socket)
+    defer { let _ = std.os.into_raw(move fd) }
+    try {
+        p.written = p.written + std.sys.Net.send_from(fd, p.tx, p.written)?
+        if p.written == p.tx.len() { p.tx.clear() }
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .WouldBlock,
+    }
+}
+
+priv fn receive(mut p: Peer) -> (bool, Option<Packet>) needs { std.sys.Net } {
+    let fd = std.os.from_raw(p.socket)
+    defer { let _ = std.os.into_raw(move fd) }
+    let wanted = HEADER_BYTES
+    if p.rx.len() >= HEADER_BYTES {
+        wanted = HEADER_BYTES + number(p.rx.view_of(), 17, 4)
+    }
+    if p.rx.len() < wanted {
+        try {
+            if std.sys.Net.recv_upto(fd, mut p.rx, wanted - p.rx.len())? == 0 { return (false, .None) }
+        } catch {
+            std.sys.IoError { kind, .. } => { return (kind is .WouldBlock, .None) },
+        }
+    }
+    if p.rx.len() < HEADER_BYTES { return (true, .None) }
+    let bytes = p.rx.view_of()
+    let magic: [u8] = "QDRAWMP1"
+    for i in 0..8 {
+        if bytes[i] != magic[i] { return (false, .None) }
+    }
+    let length = number(bytes, 17, 4)
+    if length == 0 || length > MAX_BOARD_BYTES { return (false, .None) }
+    if p.rx.len() < HEADER_BYTES + length { return (true, .None) }
+    let kind = bytes[8]
+    let revision = number(bytes, 9, 8)
+    let board: Option<Board> = try decode_board(bytes[HEADER_BYTES..HEADER_BYTES + length])
+    p.rx.clear()
+    if move board is .Some(value) {
+        return (true, .Some(Packet { kind, revision, board: move value }))
+    }
+    (false, .None)
+}
+
+pub fn valid_invite_code(input: str) -> bool {
+    let parts = std.text.ascii_lower_str(input.trim()).split("-")
+    if parts.len() != 4 { return false }
+    let nameplate = parts[0]
+    if nameplate.is_empty() || nameplate.len() > 10 || nameplate.byte(0) == '0' { return false }
+    for i in 0..nameplate.len() {
+        let c = nameplate.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    for i in 1..4 {
+        let word = parts[i]
+        if word.len() < 2 || word.len() > 20 { return false }
+        for j in 0..word.len() {
+            let c = word.byte(j)
+            if c < 'a' || c > 'z' { return false }
+        }
+    }
+    true
+}
+
+pub fn Session.port(s: Session) -> u16 needs { std.sys.Net } {
+    if s.listener < 0 { return 0 }
+    let fd = std.os.from_raw(s.listener)
+    defer { let _ = std.os.into_raw(move fd) }
+    std.sys.Net.local_port(fd) ?? 0
+}
+
+priv fn nonblocking(move fd: std.os.Fd) -> i32 needs { std.sys.Net } fails { std.sys.IoError } {
+    errdefer { let _ = try std.sys.Net.close(move fd) }
+    std.sys.Net.set_nonblocking(fd, true)?
+    std.os.into_raw(move fd)
+}
+
+pub fn Session.host(mut s: Session, port: u16, bind_ip: u32, editor: Editor) needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: bind_ip }, port }
+    s.listener = nonblocking(std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 8 })?)?
+    s.shared = encode_shared_board(editor.board)
+    if s.shared.len() > MAX_BOARD_BYTES {
+        s.close()
+        fail std.sys.IoError { kind: .Invalid, path: "" }
+    }
+    s.observed = editor.content_revision
+    s.revision = 1
+}
+
+pub fn Session.join(mut s: Session, addr: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sys.IoError } {
+    let timeout = std.os.Timespec { sec: 3, nsec: 0 }
+    let socket = nonblocking(std.sys.Net.connect(addr, .Some(timeout))?)?
+    s.peers.push(Peer { socket })
+}
+
+pub fn Session.close(mut s: Session) needs { std.sys.Net } {
+    for peer in s.peers { let _ = try std.sys.Net.close(std.os.from_raw(peer.socket)) }
+    s.peers.clear()
+    if s.listener >= 0 {
+        let _ = try std.sys.Net.close(std.os.from_raw(s.listener))
+        s.listener = -1
+    }
+}
+
+priv fn install(mut editor: Editor, move board: Board) {
+    let count = std.num.min(board.pages.len(), editor.board.pages.len())
+    for i in 0..count {
+        board.pages[i].zoom = editor.board.pages[i].zoom
+        board.pages[i].offset = editor.board.pages[i].offset
+    }
+    board.active = std.num.min(editor.board.active, board.pages.len() - 1)
+    editor.board = move board
+    editor.selected.clear()
+    editor.undo.clear()
+    editor.redo.clear()
+    editor.dirty = true
+}
+
+priv fn Session.host_tick(mut s: Session, mut editor: Editor) -> bool needs { std.sys.Net } {
+    if s.observed != editor.content_revision {
+        let shared = encode_shared_board(editor.board)
+        if shared.len() > MAX_BOARD_BYTES {
+            s.close()
+            editor.session_status = "Session ended. Board exceeds 16 MiB."
+            return true
+        }
+        s.shared = move shared
+        s.revision = s.revision + 1
+        s.observed = editor.content_revision
+    }
+    let listener = std.os.from_raw(s.listener)
+    defer { let _ = std.os.into_raw(move listener) }
+    let previous_count = s.peers.len()
+    if s.peers.len() < 8 {
+        let accepted: Option<std.os.Fd> = try std.sys.Net.accept_nonblocking(listener)
+        if move accepted is .Some(fd) { s.peers.push(Peer { socket: std.os.into_raw(move fd) }) }
+    }
+    let changed = false
+    let i: u64 = 0
+    while i < s.peers.len() {
+        let alive = flush(mut s.peers[i])
+        if alive && s.peers[i].tx.is_empty() {
+            let (ok, packet) = receive(mut s.peers[i])
+            alive = ok
+            if move packet is .Some(update) {
+                if update.kind != PROPOSE || update.revision == 0 || update.revision > s.revision {
+                    alive = false
+                } else {
+                    let response = CONFLICT
+                    if update.revision == s.revision {
+                        let shared = encode_shared_board(update.board)
+                        if shared.len() <= MAX_BOARD_BYTES {
+                            install(mut editor, move update.board)
+                            s.shared = move shared
+                            s.revision = s.revision + 1
+                            changed = true
+                            response = ACCEPTED
+                        }
+                    }
+                    queue(mut s.peers[i], response, s.revision, s.shared)
+                    s.peers[i].sent_revision = s.revision
+                }
+            } else if alive && s.peers[i].sent_revision != s.revision {
+                queue(mut s.peers[i], SNAPSHOT, s.revision, s.shared)
+                s.peers[i].sent_revision = s.revision
+            }
+        }
+        if alive { i = i + 1 }
+        else {
+            let _ = try std.sys.Net.close(std.os.from_raw(s.peers[i].socket))
+            let _ = try s.peers.remove(i)
+        }
+    }
+    if previous_count != s.peers.len() {
+        let count = s.peers.len()
+        editor.session_status = "Hosting online ($count connected)"
+        changed = true
+    }
+    changed
+}
+
+priv fn Session.client_tick(mut s: Session, mut editor: Editor) -> bool needs { std.sys.Net } {
+    if !flush(mut s.peers[0]) { return s.disconnect(mut editor, "Connection closed. Local copy kept.") }
+    let (alive, packet) = receive(mut s.peers[0])
+    if !alive { return s.disconnect(mut editor, "Connection closed. Local copy kept.") }
+    let changed = false
+    if move packet is .Some(update) {
+        let snapshot = update.kind == SNAPSHOT
+        let valid = update.revision > 0 && update.revision >= s.revision &&
+            (snapshot || (s.pending && (update.kind == ACCEPTED || update.kind == CONFLICT)))
+        if !valid { return s.disconnect(mut editor, "Invalid update. Local copy kept.") }
+        if !snapshot || !s.pending {
+            let edited = s.observed != editor.content_revision
+            if update.kind == ACCEPTED {
+                // Further edits may have been made while this proposal was in flight.
+                s.pending = false
+            } else if edited && s.revision == 0 {
+                return s.disconnect(mut editor, "Edited while joining. Local copy kept.")
+            } else if edited || s.pending {
+                let merged = rebase_additions(s.base, editor.board, update.board)
+                if move merged is .Some(board) {
+                    install(mut editor, move board)
+                    // Keep the content revision outstanding so the merged board is sent.
+                    s.pending = false
+                    editor.content_revision = editor.content_revision + 1
+                } else {
+                    return s.disconnect(mut editor, "Shared edit conflicted. Local copy kept.")
+                }
+            } else {
+                if s.revision == 0 { editor.file = "" }
+                install(mut editor, update.board.clone())
+            }
+            s.base = move update.board
+            s.revision = update.revision
+            editor.session_status = "Connected to online board"
+            changed = true
+        }
+    }
+    if s.revision > 0 && !s.pending && s.observed != editor.content_revision {
+        let board = encode_shared_board(editor.board)
+        if board.len() > MAX_BOARD_BYTES {
+            return s.disconnect(mut editor, "Board exceeds 16 MiB. Local copy kept.")
+        }
+        queue(mut s.peers[0], PROPOSE, s.revision, board)
+        s.observed = editor.content_revision
+        s.pending = true
+    }
+    changed
+}
+
+priv fn Session.disconnect(mut s: Session, mut editor: Editor, message: str) -> bool needs { std.sys.Net } {
+    s.close()
+    editor.session_status = message.clone()
+    true
+}
+
+pub fn Session.active(s: Session) -> bool {
+    s.listener >= 0 || !s.peers.is_empty()
+}
+
+pub fn Session.tick(mut s: Session, mut editor: Editor) -> bool needs { std.sys.Net } {
+    if editor.gesture != .Idle || (editor.prompt != .Closed && editor.prompt != .Invite) || editor.picker.is_some() { return false }
+    if s.listener >= 0 { return s.host_tick(mut editor) }
+    if !s.peers.is_empty() { return s.client_tick(mut editor) }
+    false
+}
+
+test "Online clients receive the board and merge simultaneous drawing additions" {
+    provide { std.sys.Host } {
+        let host = Session {}
+        let host_editor = Editor {}
+        defer host.close()
+        host.host(0, 0x7f000001, host_editor)?
+        let listener = std.os.from_raw(host.listener)
+        let port = try std.sys.Net.local_port(listener)
+        let _ = std.os.into_raw(move listener)
+        let .Ok(port_number) = port else { assert false; return }
+        let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: port_number }
+        let guest = Session {}
+        defer guest.close()
+        guest.join(addr)?
+        let guest_editor = Editor {}
+        guest_editor.board.pages[0].zoom = 2.0
+        for _ in 0..200 {
+            let _ = host.tick(mut host_editor)
+            let _ = guest.tick(mut guest_editor)
+            if guest.revision > 0 { break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        assert guest.revision == 1
+        assert guest_editor.board.pages[0].zoom == 2.0
+
+        guest_editor.snapshot()
+        guest_editor.board.pages[0].items.push(new_text(Point {}, "Guest"))
+        let _ = guest.tick(mut guest_editor)
+        host_editor.snapshot()
+        host_editor.board.pages[0].items.push(new_text(Point {}, "Host"))
+        for _ in 0..200 {
+            let _ = host.tick(mut host_editor)
+            let _ = guest.tick(mut guest_editor)
+            if guest.revision == 3 && !guest.pending { break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        assert guest.revision == 3
+        assert guest_editor.board.pages[0].items.len() == 2
+        assert guest_editor.board.pages[0].items[0].text == "Host"
+        assert host_editor.board.pages[0].items[1].text == "Guest"
+        assert guest_editor.board.pages[0].zoom == 2.0
+
+        guest_editor.snapshot()
+        guest_editor.board.pages[0].name = "Guest rename"
+        let _ = guest.tick(mut guest_editor)
+        host_editor.snapshot()
+        host_editor.board.pages[0].name = "Host rename"
+        for _ in 0..200 {
+            let _ = host.tick(mut host_editor)
+            let _ = guest.tick(mut guest_editor)
+            if !guest.active() { break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        assert !guest.active()
+        assert guest_editor.board.pages[0].name == "Guest rename"
+        assert host_editor.board.pages[0].name == "Host rename"
+    }
+}
+
+test "online invite accepts a nameplate and three words" {
+    assert valid_invite_code("7-Crossover-clockwork-unicorn")
+    assert !valid_invite_code("7-crossover-clockwork")
+    assert !valid_invite_code("west-crossover-clockwork-unicorn")
+}

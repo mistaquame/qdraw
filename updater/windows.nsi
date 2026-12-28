@@ -26,6 +26,8 @@ ShowInstDetails nevershow
   Delete "$INSTDIR\${folder}\qdraw.exe"
   Delete "$INSTDIR\${folder}\board.exe"
   Delete "$INSTDIR\${folder}\*.dll"
+  RMDir /r "$INSTDIR\${folder}\online\qdraw-online"
+  RMDir "$INSTDIR\${folder}\online"
   Delete "$INSTDIR\${folder}\LICENSE"
   Delete "$INSTDIR\${folder}\licenses\*.txt"
   RMDir "$INSTDIR\${folder}\licenses"

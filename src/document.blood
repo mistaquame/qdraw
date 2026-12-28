@@ -124,9 +124,22 @@ priv fn encode_item(item: Item) -> FileItem {
 }
 
 pub fn encode_board(board: Board) -> str {
-    let file = FileBoard { version: 1, active: board.active, pages: [] }
+    encode_board_with_view(board, true)
+}
+
+pub fn encode_shared_board(board: Board) -> str {
+    encode_board_with_view(board, false)
+}
+
+priv fn encode_board_with_view(board: Board, include_view: bool) -> str {
+    let file = FileBoard { version: 1, active: if include_view { board.active } else { 0 }, pages: [] }
     for p in board.pages {
-        let page = FilePage { name: p.name.clone(), offset: p.offset, zoom: p.zoom, items: [] }
+        let page = FilePage {
+            name: p.name.clone(),
+            offset: if include_view { p.offset } else { Point {} },
+            zoom: if include_view { p.zoom } else { 1.0 },
+            items: [],
+        }
         for item in p.items { page.items.push(encode_item(item)) }
         file.pages.push(move page)
     }
@@ -139,4 +152,34 @@ pub fn open_board(path: str) -> Board needs { std.sys.Fs } fails { BoardError, s
 
 pub fn save_board(board: Board, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write_atomic(path, encode_board(board))?
+}
+
+priv fn same_item(a: Item, b: Item) -> bool {
+    std.json.encode(encode_item(a)) == std.json.encode(encode_item(b))
+}
+
+// Replay concurrent additions onto the latest shared board. Anything that could
+// overwrite another player's work is left in the editor as a local copy.
+pub fn rebase_additions(base: Board, local: Board, remote: Board) -> Option<Board> {
+    if local.pages.len() != base.pages.len() || remote.pages.len() < base.pages.len() { return .None }
+    let merged = remote.clone()
+    for i in 0..base.pages.len() {
+        let old = base.pages[i]
+        let edited = local.pages[i]
+        let latest = remote.pages[i]
+        if edited.name != old.name || edited.items.len() < old.items.len() { return .None }
+        for j in 0..old.items.len() {
+            if !same_item(old.items[j], edited.items[j]) { return .None }
+        }
+        if edited.items.len() > old.items.len() {
+            if latest.items.len() < old.items.len() { return .None }
+            for j in 0..old.items.len() {
+                if !same_item(old.items[j], latest.items[j]) { return .None }
+            }
+            for j in old.items.len()..edited.items.len() {
+                merged.pages[i].items.push(edited.items[j].clone())
+            }
+        }
+    }
+    .Some(move merged)
 }

@@ -46,6 +46,10 @@ NO_STRIP=1 ./linuxdeploy.AppImage --appimage-extract-and-run --appdir qDraw.AppD
     --executable "$root/qdraw" --desktop-file qdraw.desktop --icon-file qdraw.png
 bin=qDraw.AppDir/usr/bin
 mv "$bin/qdraw" "$bin/qdraw-bin"
+python3 -m venv online-env
+online-env/bin/python -m pip install -r "$root/online/requirements.txt" 'pyinstaller>=6.15,<7'
+online-env/bin/python "$root/online/build_helper.py" --dest "$bin/online"
+"$bin/online/qdraw-online/qdraw-online" --help
 cp "$root/updater/update.py" "$bin/update.py"
 printf '%s\n' "$tag" > "$bin/version"
 cat > "$bin/qdraw" <<'EOF'

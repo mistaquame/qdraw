@@ -36,6 +36,8 @@ pub enum Prompt {
     Name,
     ConfirmOpen,
     ConfirmQuit,
+    Multiplayer,
+    Invite,
 }
 
 pub const HEADER: f64 = 56.0
@@ -79,6 +81,12 @@ pub struct Editor {
     file: str = "",
     message: str = "",
     dirty: bool = false,
+    content_revision: u64 = 0,
+    session_status: str = "",
+    session_active: bool = false,
+    invite_code: str = "",
+    hosting_online: bool = false,
+    session_request: Option<str> = .None,
     space: bool = false,
     running: bool = true,
     clipboard: Vec<Item> = [],
@@ -130,6 +138,7 @@ priv fn remember(mut s: Editor, move old: Board) {
     s.undo.push(move old)
     s.redo.clear()
     s.dirty = true
+    s.content_revision = s.content_revision + 1
 }
 
 pub fn Editor.history(mut s: Editor, redo: bool) {
@@ -140,6 +149,7 @@ pub fn Editor.history(mut s: Editor, redo: bool) {
     if redo { s.undo.push(move old) } else { s.redo.push(move old) }
     s.selected.clear()
     s.dirty = true
+    s.content_revision = s.content_revision + 1
 }
 
 pub fn Editor.change_tool(mut s: Editor, tool: Tool) {

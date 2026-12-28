@@ -108,6 +108,8 @@ pub extern service Desktop {
     fn text_stop(win: std.ffi.MutPtr<u8>) -> bool = "SDL_StopTextInput"
     fn clipboard_get() -> Option<std.ffi.MutPtr<u8>> = "SDL_GetClipboardText"
     fn clipboard_set(text: std.ffi.CStr) -> bool = "SDL_SetClipboardText"
+    fn clipboard_has(mime: std.ffi.CStr) -> bool = "SDL_HasClipboardData"
+    fn clipboard_data(mime: std.ffi.CStr, mut size: u64) -> Option<std.ffi.MutPtr<u8>> = "SDL_GetClipboardData"
     fn free(ptr: std.ffi.MutPtr<u8>) = "SDL_free"
     fn error() -> std.ffi.CStr = "SDL_GetError"
 }
@@ -127,7 +129,7 @@ pub fn window_hit_test(win: std.ffi.MutPtr<u8>, at: NativePoint, _data: Option<s
         if left { return 9 }
         if right { return 5 }
     }
-    if at.y < HEADER.to_i32() && (at.x < 116 || (at.x >= 642 && at.x < width - WINDOW_CONTROLS_WIDTH)) {
+    if at.y < HEADER.to_i32() && (at.x < 116 || (at.x >= 704 && at.x < width - WINDOW_CONTROLS_WIDTH)) {
         return 1
     }
     0

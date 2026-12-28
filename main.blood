@@ -34,12 +34,7 @@ priv fn save_file(mut s: Editor, path: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-priv fn import_image(mut s: Editor, path: str, at: Point) -> bool needs { std.sys.Fs } {
-    let file = try std.sys.Fs.read(path)
-    let .Ok(raw) = file else {
-        s.message = "Could not read image"
-        return false
-    }
+priv fn insert_image_bytes(mut s: Editor, raw: [u8], at: Point) -> bool {
     let decoded = try image.decode(raw, image.Caps { max_pixels: 16_000_000 })
     let .Ok(pic) = decoded else {
         s.message = "Unsupported image or image too large"
@@ -61,6 +56,37 @@ priv fn import_image(mut s: Editor, path: str, at: Point) -> bool needs { std.sy
     s.board.pages[i].items.push(move item)
     s.message = "Image inserted"
     true
+}
+
+priv fn import_image(mut s: Editor, path: str, at: Point) -> bool needs { std.sys.Fs } {
+    let file = try std.sys.Fs.read(path)
+    let .Ok(raw) = file else {
+        s.message = "Could not read image"
+        return false
+    }
+    insert_image_bytes(mut s, raw, at)
+}
+
+priv fn clipboard_mime_bytes(mime: std.ffi.CStr) -> Option<Vec<u8>> needs { Desktop, std.Unsafe } {
+    if !Desktop.clipboard_has(mime) { return .None }
+    let size: u64 = 0
+    let .Some(data) = Desktop.clipboard_data(mime, mut size) else { return .None }
+    let bytes = std.bytes.Bytes.with_capacity(size)
+    if size > 0 {
+        let ptr = std.ffi.Ptr.as_const(data)
+        for i in 0..size { bytes.push_byte(ptr.read_at(i)) }
+    }
+    Desktop.free(data)
+    if size == 0 { return .None }
+    .Some(std.bytes.Bytes.into_vec(move bytes))
+}
+
+priv fn paste_clipboard_image(mut s: Editor) -> bool needs { Desktop, std.Unsafe } {
+    let raw = clipboard_mime_bytes(c"image/png")
+    if raw is .None { raw = clipboard_mime_bytes(c"image/bmp") }
+    let .Some(bytes) = raw else { return false }
+    let at = s.world(s.work_area().center())
+    insert_image_bytes(mut s, bytes, at)
 }
 
 priv fn wheel_pick(mut s: Editor, p: Point) {
@@ -89,6 +115,10 @@ priv fn begin_picker(mut s: Editor, win: std.ffi.MutPtr<u8>, request: FileReques
 }
 
 priv fn open_candidate(mut s: Editor, path: str) needs { std.sys.Fs } {
+    if s.session_active {
+        s.message = "Leave multiplayer before opening another board"
+        return
+    }
     if s.dirty {
         s.pending_open = path.clone()
         begin_prompt(mut s, .ConfirmOpen, "")
@@ -134,7 +164,7 @@ priv fn request_quit(mut s: Editor) {
     else { s.running = false }
 }
 
-priv fn accept(mut s: Editor) needs { std.sys.Fs, Cairo, std.Unsafe } {
+priv fn accept(mut s: Editor) needs { std.sys.Fs, Desktop, Cairo, std.Unsafe } {
     let value = s.input.trim()
     let close = match s.prompt {
         .Closed => false,
@@ -186,6 +216,27 @@ priv fn accept(mut s: Editor) needs { std.sys.Fs, Cairo, std.Unsafe } {
             else { s.message = "Use six hex digits after #" }
             valid
         }
+        .Invite => {
+            if s.invite_code.is_empty() {
+                s.message = "No invite code available yet"
+                return
+            }
+            let copied = provide { std.mem.Arena } {
+                let invite = std.ffi.CStr.from_str(s.invite_code) ?? c""
+                Desktop.clipboard_set(invite)
+            }
+            s.message = if copied { "Code copied. Paste it into Discord." } else { "Could not copy the code" }
+            copied
+        }
+        .Multiplayer => {
+            if valid_invite_code(value) && !s.dirty {
+                s.session_request = .Some(value.clone())
+                true
+            } else {
+                s.message = if s.dirty { "Save your board before joining" } else { "Enter a code like 7-word-word-word" }
+                false
+            }
+        }
         .Name => {
             if !value.is_empty() {
                 s.snapshot()
@@ -200,6 +251,20 @@ priv fn accept(mut s: Editor) needs { std.sys.Fs, Cairo, std.Unsafe } {
 priv fn activate(mut s: Editor, win: std.ffi.MutPtr<u8>, action: Action) needs { std.sys.Fs, Desktop, Cairo, std.Unsafe } {
     match action {
         .None => {}
+        .Multiplayer => {
+            if s.hosting_online {
+                let code = s.invite_code.clone()
+                begin_prompt(mut s, .Invite, code)
+            } else if s.session_active {
+                s.session_request = .Some("")
+            } else {
+                begin_prompt(mut s, .Multiplayer, "")
+            }
+        }
+        .HostOnline | .LeaveOnline => {
+            s.prompt = .Closed
+            s.session_request = .Some("")
+        }
         .Open => { begin_picker(mut s, win, .Open) }
         .Save => { begin_picker(mut s, win, .Save) }
         .Export => { begin_picker(mut s, win, .Export) }
@@ -300,6 +365,7 @@ priv fn pointer_down(mut s: Editor, win: std.ffi.MutPtr<u8>, p: Point, button: u
 }
 
 priv fn append_text(mut s: Editor, value: str) {
+    if s.prompt == .Invite { return }
     if s.prompt == .Closed || s.prompt == .ConfirmOpen || s.prompt == .ConfirmQuit || value.is_empty() { return }
     if s.input_selected {
         s.input = ""
@@ -316,7 +382,7 @@ priv fn prompt_key(mut s: Editor, win: std.ffi.MutPtr<u8>, key: u32, ctrl: bool,
             else { activate(mut s, win, .Accept) }
         }
         8 => {
-            if !s.input.is_empty() && s.prompt != .ConfirmOpen && s.prompt != .ConfirmQuit {
+            if !s.input.is_empty() && s.prompt != .Invite && s.prompt != .ConfirmOpen && s.prompt != .ConfirmQuit {
                 if s.input_selected { s.input = "" }
                 else { s.input = s.input[0..s.input.floor_char_boundary(s.input.len() - 1)].clone() }
                 s.input_selected = false
@@ -368,13 +434,17 @@ priv fn key_down(mut s: Editor, win: std.ffi.MutPtr<u8>, key: u32, mods: u16) ne
             'a' => { s.select_all() }
             'c' => { s.copy_selection(false) }
             'x' => { s.copy_selection(true) }
-            'v' => { s.paste() }
+            'v' => {
+                if s.clipboard.is_empty() { let _ = paste_clipboard_image(mut s) }
+                else { s.paste() }
+            }
             'g' => { s.group(shift) }
             'd' => {
                 s.copy_selection(false)
                 s.paste()
             }
             'q' => { request_quit(mut s) }
+            'm' => { activate(mut s, win, .Multiplayer) }
             _ => {}
         }
         return
@@ -553,7 +623,158 @@ priv fn redraw(mut s: Editor, f: Frame, renderer: std.ffi.MutPtr<u8>) needs { De
     }
 }
 
-priv fn app(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, Desktop, Cairo, std.Unsafe } {
+priv fn start_bridge(mode: str, argument: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.sys.Process.self_path()?
+    let root = std.path.parent(path) ?? "."
+    let helper_name = if std.os.target() is .Windows { "online/qdraw-online/qdraw-online.exe" } else { "online/qdraw-online/qdraw-online" }
+    let helper = std.path.join(root, helper_name)
+    let command = std.sys.command(helper)
+    command.args = [mode.clone(), argument.clone()]
+    if !(std.sys.Fs.exists(helper)?) {
+        let script = std.path.join(root, "online/wormhole_bridge.py")
+        command = std.sys.command(if std.os.target() is .Windows { "python" } else { "python3" })
+        command.args = [script, mode.clone(), argument.clone()]
+    }
+    std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false,
+    })?
+}
+
+priv fn abort_bridge(move bridge: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    if move bridge is .Some(child) {
+        child.close_stdin()
+        let _ = try child.wait_within(500_000_000)
+        child.abort()
+    }
+}
+
+priv fn stop_bridge(mut bridge: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    abort_bridge(std.mem.take(mut bridge))
+}
+
+priv fn update_session(mut session: Session, mut s: Editor, mut bridge: Option<std.sys.IoChild>, mut reply: std.bytes.Bytes) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    let request = std.mem.take(mut s.session_request)
+    if move request is .Some(code) {
+        s.message = ""
+        if s.session_active {
+            stop_bridge(mut bridge)
+            session.close()
+            session = Session {}
+            reply.clear()
+            s.invite_code = ""
+            s.hosting_online = false
+            s.session_active = false
+            s.session_status = "Left multiplayer. Local copy kept."
+            return true
+        }
+        let mode = "ui-join"
+        let argument = code.clone()
+        if code.is_empty() {
+            let started = try session.host(0, 0x7f000001, s)
+            let port = session.port()
+            if started.is_err() || port == 0 {
+                session.close()
+                s.session_status = "Could not start the board host"
+                return true
+            }
+            mode = "ui-host"
+            argument = "$port"
+        }
+        let child: Option<std.sys.IoChild> = try start_bridge(mode, argument)
+        if move child is .Some(process) {
+            let old = std.mem.replace(mut bridge, .Some(move process))
+            if move old is .Some(previous) { previous.abort() }
+            s.session_active = true
+            s.hosting_online = mode == "ui-host"
+            s.session_status = if s.hosting_online { "Getting an invite code..." } else { "Connecting to your host..." }
+        } else {
+            session.close()
+            s.session_status = "Could not start the qDraw online helper"
+        }
+        return true
+    }
+    let changed = false
+    let helper = std.mem.take(mut bridge)
+    if move helper is .Some(child) {
+        let alive = true
+        let _ = try child.read_stdout_within(mut reply, 1_000_000)
+        let text = reply.to_str() ?? ""
+        let lines = text.split("\n")
+        if lines.len() > 1 {
+            for i in 0..lines.len() - 1 {
+                let line = lines[i].trim()
+                if line.starts_with("NOTICE ") {
+                    s.message = line[7..line.len()].clone()
+                } else if line.starts_with("CODE ") || line.starts_with("FULL ") || line.starts_with("USED ") {
+                    s.invite_code = if line.starts_with("CODE ") { line[5..line.len()].clone() } else { "" }
+                    if s.prompt == .Invite { s.input = s.invite_code.clone() }
+                    if line.starts_with("FULL ") { s.message = "All guest slots are in use." }
+                    if line.starts_with("CODE ") { s.message = "" }
+                } else if line.starts_with("ERROR ") {
+                    s.session_status = line[6..line.len()].clone()
+                    alive = false
+                } else if line.starts_with("READY ") {
+                    let value = line[6..line.len()].clone()
+                    if session.listener >= 0 {
+                        s.invite_code = value.clone()
+                        if s.prompt == .Invite || (s.prompt == .Closed && s.gesture == .Idle && s.picker.is_none()) {
+                            begin_prompt(mut s, .Invite, value)
+                        }
+                        s.session_status = "Hosting online"
+                    } else {
+                        let port = std.num.parse_u64(value) ?? 0
+                        if s.dirty || s.gesture != .Idle || s.picker.is_some() || s.prompt != .Closed {
+                            s.session_status = "Finish your edit and ask for a new code"
+                            alive = false
+                        } else if port == 0 || port > 65535 {
+                            s.session_status = "Invalid port from the online helper"
+                            alive = false
+                        } else {
+                            session = Session {}
+                            session.observed = s.content_revision
+                            let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: port.to_u16() }
+                            let result = try session.join(addr)
+                            alive = result.is_ok()
+                            s.session_status = if alive { "Waiting for shared board..." } else { "Could not connect to online helper" }
+                        }
+                    }
+                }
+            }
+            reply.clear()
+            reply.push_str(lines[lines.len() - 1])
+            changed = true
+        }
+        let ended = try child.try_wait()
+        if alive && ended is .Ok(.None) {
+            let old = std.mem.replace(mut bridge, .Some(move child))
+            if move old is .Some(previous) { previous.abort() }
+        } else {
+            child.abort()
+            session.close()
+            reply.clear()
+            if alive { s.session_status = "Online helper disconnected. Local copy kept." }
+            s.invite_code = ""
+            s.hosting_online = false
+            s.session_active = false
+            s.message = ""
+            if s.prompt == .Invite { s.prompt = .Closed }
+            return true
+        }
+    }
+    let was_active = session.active()
+    changed = session.tick(mut s) || changed
+    if was_active && !session.active() {
+        stop_bridge(mut bridge)
+        s.invite_code = ""
+        s.hosting_online = false
+        if s.prompt == .Invite { s.prompt = .Closed }
+        s.session_active = false
+        s.message = ""
+    }
+    changed
+}
+
+priv fn app(args: [str]) -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Stdio, Desktop, Cairo, std.Unsafe } {
     let linux = std.os.target() is .Linux
     if linux {
         // Override environment hints as well as SDL's default driver selection.
@@ -599,14 +820,20 @@ priv fn app(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, Desktop, Cairo
     let .Some(frame) = new_frame(renderer, w, h) else { return 1 }
     defer frame.release()
     let state = Editor {}
+    let session = Session {}
+    defer session.close()
+    let bridge: Option<std.sys.IoChild> = .None
+    defer abort_bridge(move bridge)
+    let reply = std.bytes.Bytes.new()
     defer state.images.clear()
     if args.len > 0 { let _ = open_file(mut state, args[0]) }
     redraw(mut state, frame, renderer)
     let ev = NativeEvent {}
     while state.running {
         // The Wayland event wait has to periodically pump the file chooser's D-Bus reply.
-        let received = if state.picker.is_some() { Desktop.wait_timeout(mut ev, 40) } else { Desktop.wait(mut ev) }
-        if !received && state.picker.is_none() { break }
+        let timed = state.picker.is_some() || state.session_active
+        let received = if timed { Desktop.wait_timeout(mut ev, 20) } else { Desktop.wait(mut ev) }
+        if !received && !timed { break }
         let was_text = state.prompt != .Closed && state.prompt != .ConfirmOpen && state.prompt != .ConfirmQuit
         let changed = false
         if received {
@@ -618,6 +845,7 @@ priv fn app(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, Desktop, Cairo
         }
         if !state.running { break }
         changed = complete_picker(mut state) || changed
+        changed = update_session(mut session, mut state, mut bridge, mut reply) || changed
         let editing = state.prompt != .Closed && state.prompt != .ConfirmOpen && state.prompt != .ConfirmQuit
         if editing && !was_text { let _ = Desktop.text_start(win) }
         if was_text && !editing { let _ = Desktop.text_stop(win) }

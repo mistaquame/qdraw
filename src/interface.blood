@@ -15,7 +15,7 @@ priv const SELECTION: Color = Color { r: 139, g: 173, b: 255 }
 @derive(Copy, std.Eq)
 pub enum Action {
     None, Open, Save, Export, Image, Undo, Redo, Fit, Grid, Prev, Next, NewPage, Name,
-    Color, Narrower, Wider, Fill, Style, Group, Ungroup, Rotate, Front, Back, Accept, Cancel,
+    Color, Narrower, Wider, Fill, Style, Group, Ungroup, Rotate, Front, Back, Accept, Cancel, Multiplayer, HostOnline, LeaveOnline,
 }
 
 pub struct Control {
@@ -85,6 +85,7 @@ pub fn header_controls() -> Vec<Vec<Control>> {
         [
             control(.Fit, "Fit", 535.0, 15.0, 44.0, 26.0),
             control(.Grid, "Grid", 581.0, 15.0, 47.0, 26.0),
+            control(.Multiplayer, "Online", 630.0, 15.0, 64.0, 26.0),
         ],
     ]
 }
@@ -149,6 +150,20 @@ pub fn color_wheel_color(wheel: Rect, p: Point) -> Color {
 
 pub fn Editor.dialog_buttons(s: Editor) -> Vec<Control> {
     let r = s.dialog_rect()
+    if s.prompt == .Invite {
+        return [
+            control(.LeaveOnline, "Stop hosting", r.x + 16.0, r.bottom() - 46.0, 100.0, 29.0),
+            control(.Cancel, "Close", r.right() - 199.0, r.bottom() - 46.0, 70.0, 29.0),
+            control(.Accept, "Copy invite", r.right() - 121.0, r.bottom() - 46.0, 105.0, 29.0),
+        ]
+    }
+    if s.prompt == .Multiplayer {
+        return [
+            control(.HostOnline, "Host board", r.x + 16.0, r.bottom() - 46.0, 100.0, 29.0),
+            control(.Cancel, "Cancel", r.right() - 172.0, r.bottom() - 46.0, 70.0, 29.0),
+            control(.Accept, "Join", r.right() - 94.0, r.bottom() - 46.0, 78.0, 29.0),
+        ]
+    }
     let verb = match s.prompt {
         .Image => "Insert",
         .ConfirmOpen | .ConfirmQuit => "Discard",
@@ -333,6 +348,8 @@ priv fn draw_dialog(c: std.ffi.MutPtr<u8>, s: Editor) needs { Cairo } {
         .Text => "Canvas text",
         .Color => "Custom stroke color",
         .Name => "Rename page",
+        .Multiplayer => "Online multiplayer",
+        .Invite => "Invite someone to draw",
         .ConfirmOpen | .ConfirmQuit => "Discard unsaved edits?",
         .Closed => "",
     }
@@ -342,6 +359,9 @@ priv fn draw_dialog(c: std.ffi.MutPtr<u8>, s: Editor) needs { Cairo } {
         .Text => "Shift+Enter adds a line",
         .Color => "Enter a hex color, such as #006f69",
         .Name => "Enter a page name",
+        .Multiplayer => "Paste the invite code your host sent you.",
+        .Invite => if s.invite_code.is_empty() { "Waiting for an available invite code..." }
+            else { "Send this one-use code to one guest. Each guest gets a new code." },
         .ConfirmOpen | .ConfirmQuit => "Save your edits first if you want to keep them.",
         .Closed => "",
     }
@@ -356,7 +376,10 @@ priv fn draw_dialog(c: std.ffi.MutPtr<u8>, s: Editor) needs { Cairo } {
         label(c, input.replace("\n", " ↵ "), field.x + 10.0, field.y + 25.0, 13.0, TEXT, false)
     }
     if s.prompt == .Color { draw_color_wheel(c, s) }
-    if !s.message.is_empty() { label(c, short_text(s.message, 43), r.x + 18.0, r.bottom() - 27.0, 12.0, SELECTION, false) }
+    if !s.message.is_empty() {
+        let y = if s.prompt == .Invite || s.prompt == .Multiplayer { r.bottom() - 58.0 } else { r.bottom() - 27.0 }
+        label(c, short_text(s.message, 43), r.x + 18.0, y, 12.0, SELECTION, false)
+    }
     for item in s.dialog_buttons() { button(c, item.name, item.rect, s.mouse, item.action == .Accept) }
 }
 
@@ -429,7 +452,11 @@ priv fn draw_header_buttons(c: std.ffi.MutPtr<u8>, s: Editor) needs { Cairo } {
                 rounded(c, r, 7.0, if active { ACTIVE } else { HOVER })
             }
             let color = if active { ACTIVE_TEXT } else if enabled { TEXT } else { MUTED.with_alpha(156) }
-            centered_label(c, item.name, r.center(), 12.0, color, active)
+            let name = if item.action != .Multiplayer { item.name.clone() }
+                else if s.hosting_online { "Invite" }
+                else if s.session_active { "Leave" }
+                else { item.name.clone() }
+            centered_label(c, name, r.center(), 12.0, color, active)
         }
     }
 }
@@ -501,7 +528,10 @@ pub fn draw_editor(c: std.ffi.MutPtr<u8>, mut s: Editor) needs { Cairo, std.Unsa
     draw_header_buttons(c, s)
     let name = if s.file.is_empty() { "Untitled board" } else { board_name(s.file) }
     let flag = if s.dirty { " •" } else { "" }
-    label(c, short_text("$name$flag", ((s.width - WINDOW_CONTROLS_WIDTH.to_f64() - 656.0) / 7.0).to_u64()), 647.0, 34.0, 12.0, MUTED, false)
+    let name_width = s.width - WINDOW_CONTROLS_WIDTH.to_f64() - 718.0
+    if name_width >= 28.0 {
+        label(c, short_text("$name$flag", (name_width / 7.0).to_u64()), 709.0, 34.0, 12.0, MUTED, false)
+    }
 
     let shadow = Rect { y: TOOL_PANEL.y + 4.0, ..TOOL_PANEL }
     rounded(c, shadow.adjust(2.0, 2.0), 19.0, Color.rgb(0, 0, 0).with_alpha(100))
@@ -537,6 +567,7 @@ pub fn draw_editor(c: std.ffi.MutPtr<u8>, mut s: Editor) needs { Cairo, std.Unsa
     let zoom = (s.board.pages[s.board.active].zoom * 100.0).round().to_u64()
     let n = s.selected.len()
     let status = if !s.message.is_empty() { s.message.clone() }
+        else if !s.session_status.is_empty() { s.session_status.clone() }
         else if n > 0 { "$n selected" }
         else { "Scroll to zoom · Hold Space to pan" }
     label(c, short_text(status, ((s.width - 510.0) / 7.0).to_u64()), 18.0, s.height - 12.0, 12.0, MUTED, false)

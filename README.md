@@ -40,7 +40,22 @@ Download the [latest stable release](https://github.com/mistaquame/qdraw/release
 - **Windows** — Run `qDraw-Setup.exe` once. It installs into `%LOCALAPPDATA%\Programs\qDraw` and creates a Start Menu shortcut. The native launcher starts the editor before checking for updates. After all windows close, it runs a verified installer silently. The next launch removes the downloaded installer. Use Windows Settings to uninstall. Existing ZIP users need to run the installer once.
 - **Linux** — Requires Python 3 and a writable AppImage directory. The updater replaces the AppImage in place, keeping its filename. Restart after the download completes to use the update.
 
-To build the Windows installer, install NSIS 3 and run `.github/scripts/package-windows.ps1 -Tag v0.1.4` from PowerShell 7 with the desired release tag. Publish both `qDraw-Setup.exe` and `windows.txt` from `build/release` together. The release workflow does this for tagged builds.
+To build the Windows installer, install NSIS 3 and run `.github/scripts/package-windows.ps1 -Tag v0.1.5` from PowerShell 7 with the desired release tag. Publish both `qDraw-Setup.exe` and `windows.txt` from `build/release` together. The release workflow does this for tagged builds.
+
+## Online multiplayer
+
+1. Open a board, click **Online** (Ctrl+M), then **Host board**.
+2. Choose **Copy invite** and send the code privately to one friend. Keep the host window open.
+3. Your friend opens qDraw, saves any unsaved board, clicks **Online**, pastes the code and chooses **Join**.
+4. To add another friend, open **Invite** and copy the next code. The host can have up to eight guests.
+
+Each code pairs two qDraw clients once. A mistyped code can consume the invitation. Ask the host for the next one if that happens. Guests can **Leave** and the host can choose **Invite** and then **Stop hosting**. Each editor keeps a local copy to save.
+
+qDraw uses [Magic Wormhole](https://magic-wormhole.readthedocs.io/en/latest/introduction.html) for pairing and encrypted streams. Both computers contact its public mailbox and try a direct connection. When needed they automatically use the public transit relay. The other player can learn your IP address. Anyone who redeems the code can edit the board.
+
+Completed edits sync across the session. Zoom, pan and page navigation are personal. Shared boards are limited to 16 MiB. Concurrent additions can merge. A conflicting edit disconnects the guest with their local copy. Receiving someone else's edit clears local undo history.
+
+Packaged builds include the online helper. For a source build, install its dependencies with `python -m pip install -r online/requirements.txt` in a Python 3.11+ environment and start qDraw from that environment. To bundle the helper alongside the editor, install PyInstaller 6 and run `python online/build_helper.py`.
 
 ## Controls
 
@@ -52,7 +67,7 @@ To build the Windows installer, install NSIS 3 and run `.github/scripts/package-
 | Transform | Drag selected objects to move them. Drag the bottom-right handle to resize, or use Rotate. |
 | Edit text | Double-click a text item with Select. Shift+Enter adds a line. |
 | Group and layer | Use the controls below the selection, or Ctrl+G to group and Ctrl+Shift+G to ungroup. |
-| Copy, paste and undo | Ctrl+C, Ctrl+V, Ctrl+Z and Ctrl+Shift+Z. |
+| Copy, paste and undo | Ctrl+C, Ctrl+V, Ctrl+Z and Ctrl+Shift+Z. Ctrl+V also pastes an image from the system clipboard. |
 | Open and save | Ctrl+O or Ctrl+S opens the system file picker. |
 | Add images | Use Image and enter a path, or drop an image file onto the canvas. |
 | Export | Choose a destination in the system file picker. Use `.svg` for SVG or `.png` for PNG. |

@@ -7,7 +7,7 @@
 #include <wchar.h>
 
 #define RELEASES L"https://github.com/mistaquame/qdraw/releases/"
-#define LIMIT (16 * 1024 * 1024)
+#define LIMIT (48 * 1024 * 1024)
 
 static DWORD fetch(HINTERNET session, const wchar_t *url, BYTE *data, DWORD limit) {
     HINTERNET request = InternetOpenUrlW(session, url, NULL, 0,

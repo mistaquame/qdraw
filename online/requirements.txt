@@ -1,0 +1,2 @@
+magic-wormhole[dilate]==0.25.0
+certifi>=2026.1.4
