@@ -19,13 +19,36 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
       - name: Build and package Windows x64
         shell: pwsh
         run: ./.github/scripts/package-windows.ps1 -Tag $env:GITHUB_REF_NAME
+      - name: Test silent installation, upgrade and removal
+        shell: pwsh
+        run: |
+          $root = "$env:LOCALAPPDATA/Programs/qDraw"
+          $env:QDRAW_NO_UPDATE = '1'
+          foreach ($step in 'Install','Upgrade') {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $proc = Start-Process ./build/release/qDraw-Setup.exe /S -Wait -PassThru
+            if ($proc.ExitCode -or !(Test-Path "$root/app/board.exe")) { throw "$step failed" }
+            Write-Host "$step took $($timer.ElapsedMilliseconds) ms"
+          }
+          $app = Start-Process "$root/app/qdraw.exe" -PassThru
+          Start-Sleep 3
+          $board = Get-Process board -ErrorAction Stop
+          if ($app.HasExited) { throw 'Launcher exited early' }
+          $board | Stop-Process
+          if (!$app.WaitForExit(10000)) { throw 'Launcher did not exit' }
+          Start-Process "$root/Uninstall.exe" /S -Wait
+          if (Test-Path "$root/app") { throw 'Uninstall failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: build/release/*.zip
+          path: |
+            build/release/qDraw-Setup.exe
+            build/release/windows.txt
           if-no-files-found: error
           compression-level: 0
 
@@ -87,18 +110,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           version=${GITHUB_REF_NAME#v}
-          windows="release/qDraw-$version-windows-x64.zip"
+          windows="release/qDraw-Setup.exe"
           linux="release/qDraw-$version-linux-x86_64.AppImage"
           test -s "$windows"
           test -s "$linux"
 
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$windows" "$linux" --clobber
+            gh release upload "$GITHUB_REF_NAME" "$windows" release/windows.txt "$linux" --clobber
           else
             options=()
             if [[ "$version" == *-* ]]; then
               options+=(--prerelease)
             fi
-            gh release create "$GITHUB_REF_NAME" "$windows" "$linux" \
+            gh release create "$GITHUB_REF_NAME" "$windows" release/windows.txt "$linux" \
               --verify-tag --title "qDraw $GITHUB_REF_NAME" --generate-notes "${options[@]}"
           fi

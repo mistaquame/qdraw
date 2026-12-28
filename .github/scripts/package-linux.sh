@@ -44,6 +44,19 @@ desktop-file-validate qdraw.desktop
 # linuxdeploy's bundled strip predates the ELF RELR sections produced on Ubuntu 24.04.
 NO_STRIP=1 ./linuxdeploy.AppImage --appimage-extract-and-run --appdir qDraw.AppDir \
     --executable "$root/qdraw" --desktop-file qdraw.desktop --icon-file qdraw.png
+bin=qDraw.AppDir/usr/bin
+mv "$bin/qdraw" "$bin/qdraw-bin"
+cp "$root/updater/update.py" "$bin/update.py"
+printf '%s\n' "$tag" > "$bin/version"
+cat > "$bin/qdraw" <<'EOF'
+#!/bin/sh
+bin="$(dirname "$(readlink -f "$0")")"
+if [ -z "${QDRAW_NO_UPDATE:-}" ] && command -v python3 >/dev/null; then
+    python3 -I - "$(cat "$bin/version")" < "$bin/update.py" >/dev/null 2>&1 &
+fi
+exec "$bin/qdraw-bin" "$@"
+EOF
+chmod +x "$bin/qdraw"
 docs=qDraw.AppDir/usr/share/doc/qdraw
 mkdir -p "$docs"
 cp "$root/LICENSE" "$docs/LICENSE"
@@ -66,7 +79,7 @@ if [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
 fi
 
 status=0
-WAYLAND_DEBUG=client timeout 10s ./qDraw.AppImage --appimage-extract-and-run > wayland.log 2>&1 || status=$?
+QDRAW_NO_UPDATE=1 WAYLAND_DEBUG=client timeout 10s ./qDraw.AppImage --appimage-extract-and-run > wayland.log 2>&1 || status=$?
 if [ "$status" -ne 124 ] || ! grep -Eq 'wl_surface@[0-9]+\.attach\(wl_buffer@' wayland.log; then
     tail -80 wayland.log
     exit 1

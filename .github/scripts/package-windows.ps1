@@ -44,12 +44,12 @@ try {
 
     $name = "qDraw-$($Tag.TrimStart('v'))-windows-x64"
     $stage = New-Item -ItemType Directory (Join-Path $work.FullName $name)
-    $exe = Join-Path $stage.FullName 'qdraw.exe'
+    $exe = Join-Path $stage.FullName 'board.exe'
     & $blood build -o $exe
     # Keep Blood's CRT entry point while preventing Explorer from opening a console.
     editbin /SUBSYSTEM:WINDOWS $exe
     if (!((llvm-readobj --file-headers $exe) -match 'Subsystem: IMAGE_SUBSYSTEM_WINDOWS_GUI')) {
-        throw 'qdraw.exe is missing the GUI subsystem flag'
+        throw 'board.exe is missing the GUI subsystem flag'
     }
 
     Add-Type -TypeDefinition @'
@@ -108,12 +108,24 @@ public static class PeIcon {
         }
     }
 
+    if ($Tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$') { throw 'Invalid release tag' }
+    Set-Content "$work/tag.h" "#define QDRAW_TAG `"$Tag`"" -Encoding ASCII
+    Set-Content "$work/icon.rc" '1 ICON "assets/qdraw.ico"' -Encoding ASCII
+    rc.exe /nologo "/fo$work/icon.res" "$work/icon.rc"
+    cl.exe /nologo /O1 /MD /D_CRT_SECURE_NO_WARNINGS "/FI$work/tag.h" "/Fo$work/launcher.obj" `
+        "/Fe$stage/qdraw.exe" updater/windows.c "$work/icon.res" wininet.lib crypt32.lib user32.lib /link /SUBSYSTEM:WINDOWS
     Copy-Item -LiteralPath LICENSE -Destination $stage.FullName
     $licenses = New-Item -ItemType Directory (Join-Path $stage.FullName 'licenses')
     foreach ($port in @('brotli','bzip2','cairo','expat','fontconfig','freetype','libpng','pixman','sdl3','zlib')) {
         Copy-Item -LiteralPath "$deps/share/$port/copyright" -Destination "$licenses/$port.txt"
     }
-    Compress-Archive -LiteralPath $stage.FullName -DestinationPath (Join-Path $output.FullName "$name.zip") -Force
+    $setup = Join-Path $output.FullName 'qDraw-Setup.exe'
+    & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" /V2 "/DOUTPUT=$setup" "/DPAYLOAD=$stage" `
+        "/DVERSION=$($Tag.Substring(1))" updater/windows.nsi
+    if ((Get-Item $setup).Length -ge 16MB) { throw 'Installer exceeds updater download limit' }
+    $digest = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content "$output/windows.txt" "$Tag $digest" -Encoding ASCII
+
 } finally {
     if ($work.Parent.FullName -eq $temp.FullName) {
         Remove-Item -LiteralPath $work.FullName -Recurse -Force
