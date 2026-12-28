@@ -79,7 +79,7 @@ public static class PeIcon {
         [Array]::Copy($ico, $offset, $image, 0, $size)
         $id = [uint16]($i + 1)
         if (![PeIcon]::UpdateResource($handle, [IntPtr]3, [IntPtr]$id, 0, $image, $size)) { throw "Could not write icon image $id" }
-        $group.AddRange($ico[$entry..($entry + 11)])
+        $group.AddRange([byte[]]$ico[$entry..($entry + 11)])
         $group.AddRange([BitConverter]::GetBytes($id))
     }
     $groupBytes = $group.ToArray()
