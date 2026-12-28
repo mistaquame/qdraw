@@ -1,0 +1,104 @@
+name: Release packages
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and package Windows x64
+        shell: pwsh
+        run: ./.github/scripts/package-windows.ps1 -Tag $env:GITHUB_REF_NAME
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: build/release/*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake meson ninja-build pkg-config \
+            libdbus-1-dev libwayland-dev wayland-protocols libxkbcommon-dev \
+            libpixman-1-dev libfontconfig1-dev libfreetype-dev libpng-dev zlib1g-dev \
+            libegl-dev librsvg2-bin desktop-file-utils weston fonts-dejavu-core
+      - name: Install the pinned Blood toolchain
+        run: |
+          version=$(sed -nE 's/^[[:space:]]*toolchain: "([0-9.]+)"[[:space:]]*$/\1/p' package.blood)
+          test -n "$version"
+          archive="blood-${version}-linux-x86_64.tar.gz"
+          url="https://github.com/anomalyco/blood/releases/download/v$version"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --retry 3 "$url/$archive"
+          curl -fsSLO --retry 3 "$url/SHA256SUMS.txt"
+          grep -F "  $archive" SHA256SUMS.txt | sha256sum --check
+          mkdir blood
+          tar -xzf "$archive" -C blood
+          printf '%s\n' "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Build and test Linux x86_64
+        env:
+          BLOOD_CPU: generic
+        run: |
+          sh build-linux.sh
+          blood check
+          blood test
+      - name: Package and smoke-test the AppImage
+        run: sh .github/scripts/package-linux.sh "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: build/release/*.AppImage
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Upload to the tagged GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          windows="release/qDraw-$version-windows-x64.zip"
+          linux="release/qDraw-$version-linux-x86_64.AppImage"
+          test -s "$windows"
+          test -s "$linux"
+
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$windows" "$linux" --clobber
+          else
+            options=()
+            if [[ "$version" == *-* ]]; then
+              options+=(--prerelease)
+            fi
+            gh release create "$GITHUB_REF_NAME" "$windows" "$linux" \
+              --verify-tag --title "qDraw $GITHUB_REF_NAME" --generate-notes "${options[@]}"
+          fi
