@@ -167,6 +167,75 @@ priv fn button(c: std.ffi.MutPtr<u8>, name: str, r: Rect, mouse: Point, active: 
     label(c, name, r.x + 9.0, r.y + r.h / 2.0 + 4.0, 12.0, if active { ACTIVE_TEXT } else { TEXT }, active)
 }
 
+priv fn icon_path(c: std.ffi.MutPtr<u8>, start: (f64, f64), points: [(f64, f64)]) needs { Cairo } {
+    Cairo.move_to(c, start.0, start.1)
+    for point in points { Cairo.line_to(c, point.0, point.1) }
+}
+
+priv fn draw_tool_icon(c: std.ffi.MutPtr<u8>, tool: Tool, x: f64, y: f64, color: Color) needs { Cairo } {
+    Cairo.save(c)
+    Cairo.translate(c, x, y)
+    Cairo.path(c)
+    Cairo.width(c, 1.4)
+    Cairo.cap(c, 1)
+    Cairo.join(c, 1)
+    ink(c, color, 1.0)
+    match tool {
+        .Select => {
+            icon_path(c, (2.0, 1.0), [(3.5, 14.0), (7.0, 10.0), (12.0, 9.0)])
+            Cairo.close_path(c)
+        }
+        .Hand => {
+            icon_path(c, (5.0, 14.0), [(1.0, 8.0), (3.0, 7.0), (5.0, 9.0), (5.0, 3.0), (7.0, 3.0), (7.0, 7.0),
+                (7.0, 1.0), (9.0, 1.0), (9.0, 7.0), (9.0, 3.0), (11.0, 3.0), (11.0, 8.0), (11.0, 5.0),
+                (13.0, 5.0), (13.0, 10.0), (11.0, 14.0)])
+            Cairo.close_path(c)
+        }
+        .Pen => {
+            icon_path(c, (1.5, 13.5), [(2.5, 9.5), (10.5, 1.5), (13.5, 4.5), (5.5, 12.5)])
+            Cairo.close_path(c)
+            icon_path(c, (8.5, 3.5), [(11.5, 6.5)])
+        }
+        .Eraser => {
+            icon_path(c, (5.0, 13.0), [(1.5, 9.5), (8.5, 2.5), (13.5, 7.5), (8.0, 13.0)])
+            Cairo.close_path(c)
+            icon_path(c, (5.0, 6.0), [(10.5, 11.0)])
+        }
+        .Line => icon_path(c, (2.0, 13.0), [(13.0, 2.0)]),
+        .Arrow => {
+            icon_path(c, (2.0, 13.0), [(13.0, 2.0)])
+            icon_path(c, (7.5, 2.0), [(13.0, 2.0), (13.0, 7.5)])
+        }
+        .Box | .Xbox => {
+            Cairo.rectangle(c, 2.0, 2.0, 11.0, 11.0)
+            if tool == .Xbox {
+                icon_path(c, (2.0, 2.0), [(13.0, 13.0)])
+                icon_path(c, (2.0, 13.0), [(13.0, 2.0)])
+            }
+        }
+        .Oval => {
+            Cairo.translate(c, 7.5, 7.5)
+            Cairo.scale(c, 1.0, 0.8)
+            Cairo.arc(c, 0.0, 0.0, 6.0, 0.0, 6.28318530718)
+        }
+        .Diamond => {
+            icon_path(c, (7.5, 1.0), [(14.0, 7.5), (7.5, 14.0), (1.0, 7.5)])
+            Cairo.close_path(c)
+        }
+        .Triangle => {
+            icon_path(c, (7.5, 2.0), [(14.0, 13.0), (1.0, 13.0)])
+            Cairo.close_path(c)
+        }
+        .Text => {
+            icon_path(c, (2.0, 4.0), [(2.0, 2.0), (13.0, 2.0), (13.0, 4.0)])
+            icon_path(c, (7.5, 2.0), [(7.5, 13.0)])
+            icon_path(c, (5.0, 13.0), [(10.0, 13.0)])
+        }
+    }
+    Cairo.stroke(c)
+    Cairo.restore(c)
+}
+
 priv fn grid(c: std.ffi.MutPtr<u8>, area: Rect, p: Page) needs { Cairo } {
     let step = 24.0 * p.zoom
     while step < 15.0 { step *= 2.0 }
@@ -357,7 +426,9 @@ pub fn draw_editor(c: std.ffi.MutPtr<u8>, mut s: Editor) needs { Cairo, std.Unsa
         if active || box.contains(s.mouse) {
             rounded(c, box, 7.0, if active { ACTIVE } else { HOVER })
         }
-        label(c, t.name, box.x + 10.0, box.y + 17.0, 12.0, if active { ACTIVE_TEXT } else { TEXT }, active)
+        let color = if active { ACTIVE_TEXT } else { TEXT }
+        draw_tool_icon(c, t.tool, box.x + 8.0, box.y + 5.5, color)
+        label(c, t.name, box.x + 30.0, box.y + 17.0, 12.0, color, active)
         let shortcut = if active { Color.rgb(93, 93, 103) } else { MUTED }
         label(c, t.key, box.right() - 18.0, box.y + 17.0, 11.0, shortcut, false)
     }
