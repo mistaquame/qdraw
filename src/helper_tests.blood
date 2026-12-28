@@ -1,0 +1,9 @@
+namespace qdraw
+
+test "helper root is the executable's own directory" {
+    if std.path.host_flavor() is .Windows {
+        assert exe_root("C:\\Users\\me\\AppData\\Local\\Programs\\qDraw\\app\\board.exe") == "C:\\Users\\me\\AppData\\Local\\Programs\\qDraw\\app"
+    } else {
+        assert exe_root("/opt/qdraw/app/board") == "/opt/qdraw/app"
+    }
+}
