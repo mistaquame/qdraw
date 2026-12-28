@@ -40,7 +40,7 @@ Download the [latest stable release](https://github.com/mistaquame/qdraw/release
 - **Windows** — Run `qDraw-Setup.exe` once. It installs into `%LOCALAPPDATA%\Programs\qDraw` and creates a Start Menu shortcut. The native launcher starts the editor before checking for updates. After all windows close, it runs a verified installer silently. The next launch removes the downloaded installer. Use Windows Settings to uninstall. Existing ZIP users need to run the installer once.
 - **Linux** — Requires Python 3 and a writable AppImage directory. The updater replaces the AppImage in place, keeping its filename. Restart after the download completes to use the update.
 
-To build the Windows installer, install NSIS 3 and run `.github/scripts/package-windows.ps1 -Tag v0.1.3` from PowerShell 7 with the desired release tag. Publish both `qDraw-Setup.exe` and `windows.txt` from `build/release` together. The release workflow does this for tagged builds.
+To build the Windows installer, install NSIS 3 and run `.github/scripts/package-windows.ps1 -Tag v0.1.4` from PowerShell 7 with the desired release tag. Publish both `qDraw-Setup.exe` and `windows.txt` from `build/release` together. The release workflow does this for tagged builds.
 
 ## Controls
 

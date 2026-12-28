@@ -40,7 +40,7 @@ pub enum Prompt {
 
 pub const HEADER: f64 = 56.0
 pub const STATUS: f64 = 36.0
-pub const TOOL_PANEL: Rect = Rect { x: 16.0, y: 72.0, w: 140.0, h: 552.0 }
+pub const TOOL_PANEL: Rect = Rect { x: 16.0, y: 72.0, w: 112.0, h: 552.0 }
 pub const CANVAS_ORIGIN: Point = Point { x: 170.0, y: HEADER }
 
 pub struct Editor {
@@ -75,6 +75,7 @@ pub struct Editor {
     pending_open: str = "",
     input: str = "",
     input_selected: bool = false,
+    wheel_drag: bool = false,
     file: str = "",
     message: str = "",
     dirty: bool = false,
@@ -521,6 +522,10 @@ pub fn Editor.motion(mut s: Editor, p: Point, shift: bool) {
 }
 
 pub fn Editor.up(mut s: Editor, p: Point, button: u8, shift: bool) {
+    if s.wheel_drag {
+        s.wheel_drag = false
+        return
+    }
     if s.gesture == .Idle || button != s.active_button { return }
     s.motion(p, shift)
     let page = s.board.active

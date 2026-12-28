@@ -63,6 +63,13 @@ priv fn import_image(mut s: Editor, path: str, at: Point) -> bool needs { std.sy
     true
 }
 
+priv fn wheel_pick(mut s: Editor, p: Point) {
+    let wheel = color_wheel_rect(s)
+    s.change_color(color_wheel_color(wheel, p))
+    s.input = s.color.hex()
+    s.input_selected = true
+}
+
 priv fn begin_prompt(mut s: Editor, prompt: Prompt, value: str) {
     s.message = ""
     s.prompt = prompt
@@ -246,6 +253,14 @@ priv fn pointer_down(mut s: Editor, win: std.ffi.MutPtr<u8>, p: Point, button: u
     if s.gesture != .Idle { return }
     s.mouse = p
     if s.prompt != .Closed {
+        if s.prompt == .Color && button == 1 {
+            let wheel = color_wheel_rect(s)
+            if dist(wheel.center(), p) <= wheel.w / 2.0 {
+                wheel_pick(mut s, p)
+                s.wheel_drag = true
+                return
+            }
+        }
         for item in s.dialog_buttons() {
             if item.rect.contains(p) && button == 1 { activate(mut s, win, item.action) }
         }
@@ -407,7 +422,11 @@ priv fn handle_event(mut s: Editor, win: std.ffi.MutPtr<u8>, ev: NativeEvent) ->
             if ev.u32_at(20) == 0xfffffffe { return false }
             s.pen_input = false
             let p = ev.point_at(28)
-            if s.prompt == .Closed { s.motion(p, shift) } else { s.mouse = p }
+            if s.prompt == .Closed { s.motion(p, shift) }
+            else {
+                s.mouse = p
+                if s.prompt == .Color && s.wheel_drag { wheel_pick(mut s, p) }
+            }
         }
         0x401 | 0x402 => {
             if ev.u32_at(20) == 0xfffffffe { return false }
@@ -446,7 +465,11 @@ priv fn handle_event(mut s: Editor, win: std.ffi.MutPtr<u8>, ev: NativeEvent) ->
         0x1306 => {
             s.pen_input = true
             let p = ev.point_at(28)
-            if s.prompt == .Closed { s.motion(p, shift) } else { s.mouse = p }
+            if s.prompt == .Closed { s.motion(p, shift) }
+            else {
+                s.mouse = p
+                if s.prompt == .Color && s.wheel_drag { wheel_pick(mut s, p) }
+            }
         }
         0x1307 => {
             if ev.u32_at(36) != 0 { return false }

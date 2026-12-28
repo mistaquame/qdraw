@@ -58,9 +58,9 @@ pub fn palette() -> Vec<Color> {
 
 pub fn swatch(i: u64) -> Rect {
     Rect {
-        x: TOOL_PANEL.x + 14.0 + (i % 4).to_f64() * 30.0,
+        x: TOOL_PANEL.x + 10.0 + (i % 4).to_f64() * 24.0,
         y: TOOL_PANEL.y + 393.0 + (i / 4).to_f64() * 25.0,
-        w: 22.0,
+        w: 20.0,
         h: 18.0,
     }
 }
@@ -92,12 +92,13 @@ pub fn header_controls() -> Vec<Vec<Control>> {
 pub fn controls(s: Editor) -> Vec<Control> {
     let left = TOOL_PANEL.x + 10.0
     let top = TOOL_PANEL.y
+    let inner = TOOL_PANEL.w - 20.0
     let list: Vec<Control> = [
-        control(.Color, "Color…", left, top + 444.0, 120.0, 27.0),
+        control(.Color, "Color…", left, top + 444.0, inner, 27.0),
         control(.Narrower, "−", left, top + 477.0, 29.0, 26.0),
-        control(.Wider, "+", left + 91.0, top + 477.0, 29.0, 26.0),
-        control(.Fill, "Fill", left, top + 510.0, 47.0, 26.0),
-        control(.Style, stroke_style_to_str(s.style), left + 52.0, top + 510.0, 68.0, 26.0),
+        control(.Wider, "+", left + inner - 29.0, top + 477.0, 29.0, 26.0),
+        control(.Fill, "Fill", left, top + 510.0, 34.0, 26.0),
+        control(.Style, stroke_style_to_str(s.style), left + 38.0, top + 510.0, inner - 38.0, 26.0),
     ]
     let page = s.board.pages[s.board.active]
     let by = s.height - 30.0
@@ -123,7 +124,27 @@ priv fn short_text(s: str, limit: u64) -> str {
 }
 
 pub fn Editor.dialog_rect(s: Editor) -> Rect {
-    Rect { x: (s.width - 510.0) / 2.0, y: (s.height - 184.0) / 2.0, w: 510.0, h: 184.0 }
+    let h = match s.prompt {
+        .ConfirmOpen | .ConfirmQuit => 112.0,
+        _ => 184.0,
+    }
+    Rect { x: (s.width - 510.0) / 2.0, y: (s.height - h) / 2.0, w: 510.0, h: h }
+}
+
+pub fn color_wheel_rect(s: Editor) -> Rect {
+    let r = s.dialog_rect()
+    Rect { x: r.right() - 118.0, y: r.y + 47.0, w: 86.0, h: 86.0 }
+}
+
+pub fn color_wheel_color(wheel: Rect, p: Point) -> Color {
+    let center = wheel.center()
+    let radius = wheel.w / 2.0
+    let dx = p.x - center.x
+    let dy = p.y - center.y
+    let sat = std.num.clamp((dx * dx + dy * dy).sqrt() / radius, 0.0, 1.0).sqrt().sqrt()
+    let hue = dy.atan2(dx) * 180.0 / 3.141592653589793
+    if hue < 0.0 { hue += 360.0 }
+    hsv_to_rgb(hue, sat, 1.0)
 }
 
 pub fn Editor.dialog_buttons(s: Editor) -> Vec<Control> {
@@ -164,7 +185,15 @@ priv fn outlined(c: std.ffi.MutPtr<u8>, r: Rect, radius: f64, color: Color) need
 priv fn button(c: std.ffi.MutPtr<u8>, name: str, r: Rect, mouse: Point, active: bool) needs { Cairo } {
     if active { rounded(c, r, 8.0, ACTIVE) }
     else { outlined(c, r, 8.0, if r.contains(mouse) { HOVER } else { PANEL }) }
-    label(c, name, r.x + 9.0, r.y + r.h / 2.0 + 4.0, 12.0, if active { ACTIVE_TEXT } else { TEXT }, active)
+    centered_label(c, name, r.center(), 12.0, if active { ACTIVE_TEXT } else { TEXT }, active)
+}
+
+priv fn color_button(c: std.ffi.MutPtr<u8>, r: Rect, mouse: Point, color: Color) needs { Cairo } {
+    rounded(c, r, 8.0, canvas_color(color, true))
+    rounded_path(c, r, 8.0)
+    ink(c, if r.contains(mouse) { ACTIVE } else { BORDER }, 1.0)
+    Cairo.width(c, 1.0)
+    Cairo.stroke(c)
 }
 
 priv fn icon_path(c: std.ffi.MutPtr<u8>, start: (f64, f64), points: [(f64, f64)]) needs { Cairo } {
@@ -318,14 +347,73 @@ priv fn draw_dialog(c: std.ffi.MutPtr<u8>, s: Editor) needs { Cairo } {
     }
     label(c, hint, r.x + 18.0, r.y + 57.0, 12.0, MUTED, false)
     if s.prompt != .ConfirmOpen && s.prompt != .ConfirmQuit {
-        let field = Rect { x: r.x + 16.0, y: r.y + 73.0, w: r.w - 32.0, h: 40.0 }
+        let width = if s.prompt == .Color { r.w - 166.0 } else { r.w - 32.0 }
+        let field = Rect { x: r.x + 16.0, y: r.y + 73.0, w: width, h: 40.0 }
         outlined(c, field, 8.0, if s.input_selected { HOVER } else { CHROME })
         let n = s.input.len()
-        let input = if n > 62 { "…${s.input[s.input.floor_char_boundary(n - 60)..n]}" } else { s.input.clone() }
+        let max = if s.prompt == .Color { 42 } else { 62 }
+        let input = if n > max { "…${s.input[s.input.floor_char_boundary(n - (max - 2))..n]}" } else { s.input.clone() }
         label(c, input.replace("\n", " ↵ "), field.x + 10.0, field.y + 25.0, 13.0, TEXT, false)
     }
+    if s.prompt == .Color { draw_color_wheel(c, s) }
     if !s.message.is_empty() { label(c, short_text(s.message, 43), r.x + 18.0, r.bottom() - 27.0, 12.0, SELECTION, false) }
     for item in s.dialog_buttons() { button(c, item.name, item.rect, s.mouse, item.action == .Accept) }
+}
+
+priv fn draw_color_wheel(c: std.ffi.MutPtr<u8>, s: Editor) needs { Cairo } {
+    let box = color_wheel_rect(s)
+    let center = box.center()
+    let radius = box.w / 2.0
+    let tau = 6.283185307179586
+    let wedges: u64 = 180
+    for i in 0..wedges {
+        let a0 = i.to_f64() * tau / wedges.to_f64()
+        let a1 = (i + 1).to_f64() * tau / wedges.to_f64() + 0.002
+        let hue = (i.to_f64() + 0.5) * 360.0 / wedges.to_f64()
+        let col = hsv_to_rgb(hue, 1.0, 1.0)
+        Cairo.path(c)
+        Cairo.move_to(c, center.x, center.y)
+        Cairo.arc(c, center.x, center.y, radius, a0, a1)
+        Cairo.close_path(c)
+        ink(c, col, 1.0)
+        Cairo.fill(c)
+    }
+    // White fades in toward the centre. Each disc is drawn over the previous one,
+    // so its alpha is chosen to make the cumulative white match 1 - sqrt(sqrt(f)).
+    let rings: u64 = 64
+    let previous: f64 = 1.0
+    for i in 1..=rings {
+        let f = (rings - i).to_f64() / rings.to_f64() + 0.5 / rings.to_f64()
+        let sat = f.sqrt().sqrt()
+        let alpha = 1.0 - sat / previous
+        previous = sat
+        Cairo.path(c)
+        Cairo.arc(c, center.x, center.y, radius * f, 0.0, tau)
+        Cairo.color(c, 1.0, 1.0, 1.0, alpha)
+        Cairo.fill(c)
+    }
+    Cairo.path(c)
+    Cairo.arc(c, center.x, center.y, radius, 0.0, tau)
+    ink(c, BORDER, 1.0)
+    Cairo.width(c, 1.0)
+    Cairo.stroke(c)
+    let (h, sat, _) = s.color.to_hsv()
+    // The wheel maps radius -> sat as sat^0.25, so the marker's radius is sat^4.
+    let s2 = std.num.clamp(sat, 0.0, 1.0)
+    let reach = s2 * s2 * s2 * s2 * radius
+    let angle = h * 3.141592653589793 / 180.0
+    let mx = center.x + angle.cos() * reach
+    let my = center.y + angle.sin() * reach
+    Cairo.path(c)
+    Cairo.arc(c, mx, my, 5.5, 0.0, tau)
+    ink(c, Color.rgb(0, 0, 0).with_alpha(200), 1.0)
+    Cairo.width(c, 3.0)
+    Cairo.stroke(c)
+    Cairo.path(c)
+    Cairo.arc(c, mx, my, 5.5, 0.0, tau)
+    ink(c, Color.rgb(255, 255, 255), 1.0)
+    Cairo.width(c, 1.5)
+    Cairo.stroke(c)
 }
 
 priv fn draw_header_buttons(c: std.ffi.MutPtr<u8>, s: Editor) needs { Cairo } {
@@ -427,10 +515,7 @@ pub fn draw_editor(c: std.ffi.MutPtr<u8>, mut s: Editor) needs { Cairo, std.Unsa
             rounded(c, box, 7.0, if active { ACTIVE } else { HOVER })
         }
         let color = if active { ACTIVE_TEXT } else { TEXT }
-        draw_tool_icon(c, t.tool, box.x + 8.0, box.y + 5.5, color)
-        label(c, t.name, box.x + 30.0, box.y + 17.0, 12.0, color, active)
-        let shortcut = if active { Color.rgb(93, 93, 103) } else { MUTED }
-        label(c, t.key, box.right() - 18.0, box.y + 17.0, 11.0, shortcut, false)
+        draw_tool_icon(c, t.tool, box.x + (box.w - 14.0) / 2.0, box.y + 6.0, color)
     }
     let separator = TOOL_PANEL.y + 366.0
     rule(c, Point { x: TOOL_PANEL.x + 12.0, y: separator }, Point { x: TOOL_PANEL.right() - 12.0, y: separator }, BORDER)
@@ -446,7 +531,8 @@ pub fn draw_editor(c: std.ffi.MutPtr<u8>, mut s: Editor) needs { Cairo, std.Unsa
 
     for item in controls(s) {
         let active = item.action == .Fill && s.fill
-        button(c, item.name, item.rect, s.mouse, active)
+        if item.action == .Color { color_button(c, item.rect, s.mouse, s.color) }
+        else { button(c, item.name, item.rect, s.mouse, active) }
     }
     let zoom = (s.board.pages[s.board.active].zoom * 100.0).round().to_u64()
     let n = s.selected.len()
